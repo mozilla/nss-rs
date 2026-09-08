@@ -20,7 +20,9 @@ use common::{CIPHERS, DATA, SIZES, secret};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use nss_rs::{
     constants::TLS_VERSION_1_3,
-    ec::{EcCurve, ecdh, ecdh_keygen, sign_ecdsa, sign_eddsa, verify_ecdsa, verify_eddsa},
+    ec::{
+        Curve, ecdh, ecdh_keygen, ecdsa_keygen, sign_ecdsa, sign_eddsa, verify_ecdsa, verify_eddsa,
+    },
     hash::{HashAlgorithm, hash},
     hkdf,
     hmac::HmacAlgorithm,
@@ -77,15 +79,15 @@ fn digest(c: &mut Criterion) {
 fn ec(c: &mut Criterion) {
     let mut group = c.benchmark_group("ec");
     for (name, curve) in [
-        ("x25519", EcCurve::X25519),
-        ("p256", EcCurve::P256),
-        ("p384", EcCurve::P384),
+        ("x25519", Curve::X25519),
+        ("p256", Curve::P256),
+        ("p384", Curve::P384),
     ] {
         group.bench_function(BenchmarkId::new("keygen", name), |b| {
-            b.iter(|| ecdh_keygen(black_box(&curve)).unwrap());
+            b.iter(|| ecdh_keygen(black_box(curve)).unwrap());
         });
 
-        let (ours, peer) = (ecdh_keygen(&curve).unwrap(), ecdh_keygen(&curve).unwrap());
+        let (ours, peer) = (ecdh_keygen(curve).unwrap(), ecdh_keygen(curve).unwrap());
         group.bench_function(BenchmarkId::new("ecdh", name), |b| {
             b.iter(|| ecdh(&ours.private, black_box(&peer.public)).unwrap());
         });
@@ -94,13 +96,13 @@ fn ec(c: &mut Criterion) {
     for (name, curve, sign, verify) in [
         (
             "p256",
-            EcCurve::P256,
+            Curve::P256,
             sign_ecdsa as fn(&_, &_) -> _,
             verify_ecdsa as fn(&_, &_, &_) -> _,
         ),
-        ("ed25519", EcCurve::Ed25519, sign_eddsa, verify_eddsa),
+        ("ed25519", Curve::Ed25519, sign_eddsa, verify_eddsa),
     ] {
-        let kp = ecdh_keygen(&curve).unwrap();
+        let kp = ecdsa_keygen(curve).unwrap();
         let sig = sign(&kp.private, DATA).unwrap();
         group.bench_function(BenchmarkId::new("sign", name), |b| {
             b.iter(|| sign(&kp.private, black_box(DATA)).unwrap());
