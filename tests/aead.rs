@@ -135,6 +135,19 @@ fn aead_decrypt_in_place_too_small_buffer() {
 }
 
 #[test]
+fn aead_decrypt_in_place_bad_tag() {
+    let secret = make_secret();
+    let enc = make_aead(&secret, TLS_AES_128_GCM_SHA256, Mode::Encrypt);
+    let dec = make_aead(&secret, TLS_AES_128_GCM_SHA256, Mode::Decrypt);
+    let mut buf = Vec::from(PLAINTEXT);
+    buf.resize(PLAINTEXT.len() + enc.expansion(), 0);
+    enc.encrypt_in_place(1, AAD, &mut buf)
+        .expect("encrypt_in_place should work");
+    *buf.last_mut().unwrap() ^= 1;
+    assert!(dec.decrypt_in_place(1, AAD, &mut buf).is_err());
+}
+
+#[test]
 fn roundtrip_aes128() {
     common::roundtrip(&make_secret(), TLS_AES_128_GCM_SHA256);
 }
