@@ -90,7 +90,7 @@ pub mod nss_prelude {
 
     include!(concat!(env!("OUT_DIR"), "/nss_prelude.rs"));
 }
-#[deprecated(since = "1.17.0")]
+#[deprecated(since = "0.17.0")]
 pub use nss_prelude::SECItemType;
 pub use nss_prelude::SECStatus;
 // siAsciiNameString, siAsciiString, siBMPString, siBuffer, siCipherDataBuffer, siClearDataBuffer,
@@ -103,7 +103,7 @@ mod nss {
     include!(concat!(env!("OUT_DIR"), "/nss_init.rs"));
 }
 
-#[deprecated(since = "1.17.0", note = "use types in nss_rs::item instead")]
+#[deprecated(since = "0.17.0", note = "use types in nss_rs::item instead")]
 pub mod util {
     pub use crate::item::{
         SECItem, SECItemArray, SECItemMut, ScopedSECItem, ScopedSECItemArray,
@@ -111,7 +111,7 @@ pub mod util {
     };
     pub type SECItemBorrowed<'a> = crate::item::SECItemBorrowed<&'a [u8]>;
 }
-#[deprecated(since = "1.17.0", note = "use types in nss_rs::item instead")]
+#[deprecated(since = "0.17.0", note = "use types in nss_rs::item instead")]
 #[expect(deprecated)]
 pub use crate::util::*;
 
