@@ -257,7 +257,11 @@ pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
     }
 }
 
-fn sign(private_key: &PrivateKey, data: &[u8], mechanism: CK_MECHANISM_TYPE) -> Res<Vec<u8>> {
+fn sign_internal(
+    private_key: &PrivateKey,
+    data: &[u8],
+    mechanism: CK_MECHANISM_TYPE,
+) -> Res<Vec<u8>> {
     init()?;
 
     // The buffer has to be exactly the right size: Ed25519 rejects anything else.
@@ -287,14 +291,14 @@ fn sign(private_key: &PrivateKey, data: &[u8], mechanism: CK_MECHANISM_TYPE) -> 
 }
 
 pub fn sign_ecdsa(private_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
-    sign(private_key, data, CKM_ECDSA)
+    sign_internal(private_key, data, CKM_ECDSA)
 }
 
 pub fn sign_eddsa(private_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
-    sign(private_key, data, CKM_EDDSA)
+    sign_internal(private_key, data, CKM_EDDSA)
 }
 
-fn verify(
+fn verify_internal(
     public_key: &PublicKey,
     data: &[u8],
     signature: &[u8],
@@ -324,9 +328,75 @@ fn verify(
 }
 
 pub fn verify_ecdsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
-    verify(public_key, data, signature, CKM_ECDSA)
+    verify_internal(public_key, data, signature, CKM_ECDSA)
 }
 
 pub fn verify_eddsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
-    verify(public_key, data, signature, CKM_EDDSA)
+    verify_internal(public_key, data, signature, CKM_EDDSA)
+}
+
+// Deprecated aliases for items used before 0.17.0.
+
+#[deprecated(since = "0.17.0", note = "use Curve")]
+pub type EcCurve = Curve;
+
+#[deprecated(since = "0.17.0", note = "use Keypair")]
+pub type EcdhKeypair = Keypair;
+
+#[deprecated(since = "0.17.0", note = "use PublicKey")]
+pub type EcdhPublicKey = PublicKey;
+
+#[deprecated(since = "0.17.0", note = "use PrivateKey")]
+pub type EcdhPrivateKey = PrivateKey;
+
+#[deprecated(since = "0.17.0", note = "use export_pkcs8")]
+pub fn export_ec_private_key_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
+    export_pkcs8(key)
+}
+
+#[deprecated(since = "0.17.0", note = "use import_spki")]
+pub fn import_ec_public_key_from_spki(spki: &[u8]) -> Res<PublicKey> {
+    import_spki(spki)
+}
+
+#[deprecated(since = "0.17.0", note = "use import_pkcs8")]
+pub fn import_ec_private_key_pkcs8(pki: &[u8]) -> Res<PrivateKey> {
+    import_pkcs8(pki)
+}
+
+#[deprecated(since = "0.17.0", note = "use export_raw")]
+pub fn export_ec_private_key_from_raw(key: &PrivateKey) -> Res<Vec<u8>> {
+    export_raw(key)
+}
+
+#[deprecated(since = "0.17.0", note = "use ecdh_keygen_extractable")]
+#[expect(dead_code, reason = "maximum compatibility")]
+pub struct Ecdh(Curve);
+
+#[expect(deprecated, reason = "need an implementation for this")]
+impl Ecdh {
+    #[must_use]
+    pub const fn new(curve: Curve) -> Self {
+        Self(curve)
+    }
+
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "maximum compatibility")]
+    pub fn generate_keypair(curve: &Curve) -> Res<Keypair> {
+        ecdh_keygen_extractable(*curve)
+    }
+}
+
+#[deprecated(since = "0.17.0", note = "use sign_ecdsa or sign_eddsa")]
+pub fn sign(private_key: &PrivateKey, data: &[u8], mechanism: CK_MECHANISM_TYPE) -> Res<Vec<u8>> {
+    sign_internal(private_key, data, mechanism)
+}
+
+#[deprecated(since = "0.17.0", note = "use verify_ecdsa or verify_eddsa")]
+pub fn verify(
+    public_key: &PublicKey,
+    data: &[u8],
+    signature: &[u8],
+    mechanism: CK_MECHANISM_TYPE,
+) -> Res<bool> {
+    verify_internal(public_key, data, signature, mechanism)
 }
