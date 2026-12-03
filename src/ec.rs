@@ -11,14 +11,16 @@ use log::trace;
 use crate::{
     PrivateKey, PublicKey, Res, der,
     err::{Error, IntoResult as _, sec::SEC_ERROR_BAD_SIGNATURE, secstatus_to_res},
+    hash::HashAlgorithm,
     init,
     item::{SECItemBorrowed, SECItemMut, ScopedSECItem},
     null_safe_slice,
     p11::{
         self, CK_FLAGS, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CKA_DERIVE, CKA_VALUE, CKD_NULL,
         CKF_DERIVE, CKF_SIGN, CKF_VERIFY, CKM_EC_EDWARDS_KEY_PAIR_GEN, CKM_EC_KEY_PAIR_GEN,
-        CKM_EC_MONTGOMERY_KEY_PAIR_GEN, CKM_ECDH1_DERIVE, CKM_ECDSA, CKM_EDDSA, CKM_SHA512_HMAC,
-        KU_ALL, PK11_ATTR_INSENSITIVE, PK11_ATTR_PRIVATE, PK11_ATTR_PUBLIC, PK11_ATTR_SENSITIVE,
+        CKM_EC_MONTGOMERY_KEY_PAIR_GEN, CKM_ECDH1_DERIVE, CKM_ECDSA, CKM_ECDSA_SHA256,
+        CKM_ECDSA_SHA384, CKM_ECDSA_SHA512, CKM_EDDSA, CKM_SHA512_HMAC, KU_ALL,
+        PK11_ATTR_INSENSITIVE, PK11_ATTR_PRIVATE, PK11_ATTR_PUBLIC, PK11_ATTR_SENSITIVE,
         PK11_ATTR_SESSION, PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPairWithOpFlags,
         PK11_ImportDERPrivateKeyInfoAndReturnKey, PK11_ImportPublicKey, PK11_PubDeriveWithKDF,
         PK11_ReadRawAttribute, PK11ObjectType::PK11_TypePrivKey,
@@ -290,8 +292,26 @@ fn sign_internal(
     Ok(sigbuf)
 }
 
-pub fn sign_ecdsa(private_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
-    sign_internal(private_key, data, CKM_ECDSA)
+/// Pick an ECDSA mechanism, using the optionally-specified hash algorithm.
+const fn ecdsa_mech(hash: Option<HashAlgorithm>) -> CK_MECHANISM_TYPE {
+    match hash {
+        Some(HashAlgorithm::SHA2_256) => CKM_ECDSA_SHA256,
+        Some(HashAlgorithm::SHA2_384) => CKM_ECDSA_SHA384,
+        Some(HashAlgorithm::SHA2_512) => CKM_ECDSA_SHA512,
+        None => CKM_ECDSA,
+    }
+}
+
+/// Generate an ECDSA signature.
+///
+/// This uses the identified hash if `hash` is `Some()`;
+/// otherwise, NSS picks a hash based on the size of the key.
+pub fn sign_ecdsa(
+    private_key: &PrivateKey,
+    hash: Option<HashAlgorithm>,
+    data: &[u8],
+) -> Res<Vec<u8>> {
+    sign_internal(private_key, data, ecdsa_mech(hash))
 }
 
 pub fn sign_eddsa(private_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
@@ -327,8 +347,17 @@ fn verify_internal(
     }
 }
 
-pub fn verify_ecdsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
-    verify_internal(public_key, data, signature, CKM_ECDSA)
+/// Validate an ECDSA signature.
+///
+/// This uses the identified hash if `hash` is `Some()`;
+/// otherwise, NSS picks a hash based on the size of the key.
+pub fn verify_ecdsa(
+    public_key: &PublicKey,
+    hash: Option<HashAlgorithm>,
+    data: &[u8],
+    signature: &[u8],
+) -> Res<bool> {
+    verify_internal(public_key, data, signature, ecdsa_mech(hash))
 }
 
 pub fn verify_eddsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
