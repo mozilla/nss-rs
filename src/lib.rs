@@ -93,9 +93,6 @@ pub mod nss_prelude {
 #[deprecated(since = "0.17.0")]
 pub use nss_prelude::SECItemType;
 pub use nss_prelude::SECStatus;
-// siAsciiNameString, siAsciiString, siBMPString, siBuffer, siCipherDataBuffer, siClearDataBuffer,
-// siDERCertBuffer, siDERNameBuffer, siDEROID, siEncodedCertBuffer, siEncodedNameBuffer,
-// siGeneralizedTime, siUTCTime, siUTF8String, siUnsignedInteger, siVisibleString,
 
 #[expect(non_upper_case_globals, reason = "Code is bindgen-generated.")]
 mod nss {
