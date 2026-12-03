@@ -198,12 +198,15 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub(crate) const fn operation(self) -> CK_ATTRIBUTE_TYPE {
+        match self {
+            Self::Encrypt => CKA_ENCRYPT,
+            Self::Decrypt => CKA_DECRYPT,
+        }
+    }
+
     const fn p11mode(self) -> CK_ATTRIBUTE_TYPE {
-        CKA_NSS_MESSAGE
-            | match self {
-                Self::Encrypt => CKA_ENCRYPT,
-                Self::Decrypt => CKA_DECRYPT,
-            }
+        CKA_NSS_MESSAGE | self.operation()
     }
 }
 

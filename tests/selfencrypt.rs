@@ -7,24 +7,40 @@
 #![cfg(not(feature = "disable-encryption"))]
 #![cfg(test)]
 
-use nss_rs::{Error, aead::AeadAlgorithms, hkdf::HkdfAlgorithm, selfencrypt::SelfEncrypt};
+use nss_rs::{
+    Error,
+    aead::AeadAlgorithms,
+    constants::{
+        TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256,
+        TLS_VERSION_1_2, TLS_VERSION_1_3,
+    },
+    hkdf::HkdfAlgorithm,
+    selfencrypt::SelfEncrypt,
+};
 use test_fixture::fixture_init;
+
+fn self_encrypt() -> SelfEncrypt {
+    fixture_init();
+    SelfEncrypt::with_algorithms(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm)
+        .expect("constructor works")
+}
 
 #[test]
 fn se_create() {
-    fixture_init();
-    SelfEncrypt::new(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm)
-        .expect("constructor works");
+    self_encrypt();
 }
 
 const PLAINTEXT: &[u8] = b"PLAINTEXT";
 const AAD: &[u8] = b"AAD";
 
 fn sealed() -> (SelfEncrypt, Vec<u8>) {
-    fixture_init();
-    let se = SelfEncrypt::new(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm).unwrap();
+    let se = self_encrypt();
     let sealed = se.seal(AAD, PLAINTEXT).expect("sealing works");
     (se, sealed)
+}
+
+fn round_trip(se: &SelfEncrypt) -> Vec<u8> {
+    se.open(AAD, &se.seal(AAD, PLAINTEXT).unwrap()).unwrap()
 }
 
 #[test]
@@ -119,13 +135,30 @@ fn seal_open_all_algorithms() {
             AeadAlgorithms::Aes256Gcm,
             AeadAlgorithms::ChaCha20Poly1305,
         ] {
-            let se = SelfEncrypt::new(kdf, aead).unwrap();
-            let sealed = se.seal(AAD, PLAINTEXT).unwrap();
-            assert_eq!(
-                &se.open(AAD, &sealed).unwrap()[..],
-                PLAINTEXT,
-                "{kdf:?} {aead:?}"
-            );
+            let se = SelfEncrypt::with_algorithms(kdf, aead).unwrap();
+            assert_eq!(round_trip(&se), PLAINTEXT, "{kdf:?} {aead:?}");
         }
     }
+}
+
+#[test]
+#[expect(deprecated, reason = "Tests the deprecated constructor.")]
+fn new_from_tls() {
+    fixture_init();
+    for cipher in [
+        TLS_AES_128_GCM_SHA256,
+        TLS_AES_256_GCM_SHA384,
+        TLS_CHACHA20_POLY1305_SHA256,
+    ] {
+        let se = SelfEncrypt::new(TLS_VERSION_1_3, cipher).unwrap();
+        assert_eq!(round_trip(&se), PLAINTEXT, "{cipher}");
+    }
+    assert_eq!(
+        SelfEncrypt::new(TLS_VERSION_1_2, TLS_AES_128_GCM_SHA256).unwrap_err(),
+        Error::UnsupportedVersion
+    );
+    assert_eq!(
+        SelfEncrypt::new(TLS_VERSION_1_3, 0).unwrap_err(),
+        Error::UnsupportedCipher
+    );
 }

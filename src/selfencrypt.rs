@@ -10,9 +10,10 @@ use log::{info, trace};
 
 use crate::{
     aead::{Aead, AeadAlgorithms, Mode, NONCE_LEN},
+    constants::{Cipher, Version},
     err::{Error, Res},
-    hkdf::{Hkdf, HkdfAlgorithm},
-    p11::{CKA_DECRYPT, CKA_ENCRYPT, SymKey, random},
+    hkdf::{self, Hkdf, HkdfAlgorithm},
+    p11::{SymKey, random},
 };
 
 #[must_use]
@@ -23,17 +24,6 @@ pub fn hex<A: AsRef<[u8]>>(buf: A) -> String {
     }
     ret
 }
-
-/// The length of the key used with each HKDF algorithm.
-const fn kdf_key_len(kdf: HkdfAlgorithm) -> usize {
-    match kdf {
-        HkdfAlgorithm::HKDF_SHA2_256 => 32,
-        HkdfAlgorithm::HKDF_SHA2_384 => 48,
-        HkdfAlgorithm::HKDF_SHA2_512 => 64,
-    }
-}
-
-const MAX_KDF_KEY_LEN: usize = kdf_key_len(HkdfAlgorithm::HKDF_SHA2_512);
 
 #[derive(Debug)]
 pub struct SelfEncrypt {
@@ -50,13 +40,22 @@ impl SelfEncrypt {
     /// Version, key ID, and salt.
     const HEADER_LEN: usize = 2 + Self::SALT_LENGTH;
 
+    /// # Errors
+    ///
+    /// Returns an error if `version` or `cipher` is not supported, or if NSS fails to generate a
+    /// new HKDF key.
+    #[deprecated(since = "0.16.5", note = "use SelfEncrypt::with_algorithms")]
+    pub fn new(version: Version, cipher: Cipher) -> Res<Self> {
+        Self::with_algorithms(hkdf::tls13_kdf(version, cipher)?, cipher.try_into()?)
+    }
+
     /// Create a new instance that derives keys with `kdf` and protects data with `aead`.
     ///
     /// # Errors
     ///
     /// Failure to generate a new HKDF key using NSS results in an error.
-    pub fn new(kdf: HkdfAlgorithm, aead: AeadAlgorithms) -> Res<Self> {
-        let key = Self::generate_key(kdf)?;
+    pub fn with_algorithms(kdf: HkdfAlgorithm, aead: AeadAlgorithms) -> Res<Self> {
+        let key = Hkdf::new(kdf).generate_secret()?;
         Ok(Self {
             kdf,
             aead,
@@ -66,24 +65,15 @@ impl SelfEncrypt {
         })
     }
 
-    fn generate_key(kdf: HkdfAlgorithm) -> Res<SymKey> {
-        let ikm = random::<MAX_KDF_KEY_LEN>();
-        Hkdf::new(kdf).import_secret(&ikm[..kdf_key_len(kdf)])
-    }
-
     fn make_aead(&self, k: &SymKey, salt: &[u8], mode: Mode) -> Res<Aead> {
         debug_assert_eq!(salt.len(), Self::SALT_LENGTH);
         let hkdf = Hkdf::new(self.kdf);
         let prk = hkdf.extract(salt, k)?;
-        let operation = match mode {
-            Mode::Encrypt => CKA_ENCRYPT,
-            Mode::Decrypt => CKA_DECRYPT,
-        };
         let key = hkdf.expand_key_with_mech(
             &prk,
             b"neqo self key",
             self.aead.p11_mech(),
-            operation,
+            mode.operation(),
             usize::try_from(self.aead.key_len())?,
         )?;
         let nonce_base: [u8; NONCE_LEN] = hkdf
@@ -100,7 +90,7 @@ impl SelfEncrypt {
     ///
     /// Failure to generate a new HKDF key using NSS results in an error.
     pub fn rotate(&mut self) -> Res<()> {
-        let new_key = Self::generate_key(self.kdf)?;
+        let new_key = Hkdf::new(self.kdf).generate_secret()?;
         self.old_key = Some(mem::replace(&mut self.key, new_key));
         let (kid, _) = self.key_id.overflowing_add(1);
         self.key_id = kid;

@@ -141,7 +141,8 @@ fn header_protection(c: &mut Criterion) {
 }
 
 fn self_encrypt(c: &mut Criterion) {
-    let se = SelfEncrypt::new(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm).unwrap();
+    let se = SelfEncrypt::with_algorithms(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm)
+        .unwrap();
     let sealed = se.seal(AAD, DATA).unwrap();
     let mut group = c.benchmark_group(format!("self_encrypt/{BACKEND}"));
     group.bench_function("seal", |b| {
