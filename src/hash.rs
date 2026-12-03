@@ -4,61 +4,71 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::os::raw::c_int;
+
 use crate::{
-    Error,
+    Res,
     err::IntoResult as _,
-    init, p11,
-    p11::{PK11_HashBuf, SECOidTag},
+    init,
+    p11::{self, PK11_HashBuf, SECOidTag},
 };
 
 //
 // Constants
 //
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HashAlgorithm {
     SHA2_256,
     SHA2_384,
     SHA2_512,
 }
 
-const fn hash_alg_to_oid(alg: &HashAlgorithm) -> SECOidTag::Type {
-    match alg {
-        HashAlgorithm::SHA2_256 => SECOidTag::SEC_OID_SHA256,
-        HashAlgorithm::SHA2_384 => SECOidTag::SEC_OID_SHA384,
-        HashAlgorithm::SHA2_512 => SECOidTag::SEC_OID_SHA512,
+impl HashAlgorithm {
+    #[must_use]
+    const fn oid(self) -> SECOidTag::Type {
+        match self {
+            Self::SHA2_256 => SECOidTag::SEC_OID_SHA256,
+            Self::SHA2_384 => SECOidTag::SEC_OID_SHA384,
+            Self::SHA2_512 => SECOidTag::SEC_OID_SHA512,
+        }
+    }
+
+    #[must_use]
+    pub const fn size(self) -> usize {
+        match self {
+            Self::SHA2_256 => p11::SHA256_LENGTH as usize,
+            Self::SHA2_384 => p11::SHA384_LENGTH as usize,
+            Self::SHA2_512 => p11::SHA512_LENGTH as usize,
+        }
+    }
+
+    pub fn digest(self, data: &[u8]) -> Res<Vec<u8>> {
+        init()?;
+
+        let data_len = c_int::try_from(data.len())?;
+        let mut digest = vec![0u8; self.size()];
+        unsafe { PK11_HashBuf(self.oid(), digest.as_mut_ptr(), data.as_ptr(), data_len) }
+            .into_result()?;
+        Ok(digest)
     }
 }
 
+#[deprecated(since = "0.17.0", note = "Use HashAlgorithm::size")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "API compatibility on deprecated interface"
+)]
 #[must_use]
 pub const fn hash_alg_to_hash_len(alg: &HashAlgorithm) -> usize {
-    match alg {
-        HashAlgorithm::SHA2_256 => p11::SHA256_LENGTH as usize,
-        HashAlgorithm::SHA2_384 => p11::SHA384_LENGTH as usize,
-        HashAlgorithm::SHA2_512 => p11::SHA512_LENGTH as usize,
-    }
+    alg.size()
 }
 
-//
-// Hash function
-//
-
-pub fn hash(alg: &HashAlgorithm, data: &[u8]) -> Result<Vec<u8>, Error> {
-    init()?;
-
-    let Ok(data_len) = i32::try_from(data.len()) else {
-        return Err(Error::Internal);
-    };
-    let expected_len = hash_alg_to_hash_len(alg);
-    let mut digest = vec![0u8; expected_len];
-    unsafe {
-        PK11_HashBuf(
-            hash_alg_to_oid(alg),
-            digest.as_mut_ptr(),
-            data.as_ptr(),
-            data_len,
-        )
-        .into_result()?;
-    };
-    Ok(digest)
+#[deprecated(since = "0.17.0", note = "Use HashAlgorithm::digest")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "API compatibility on deprecated interface"
+)]
+pub fn hash(alg: &HashAlgorithm, data: &[u8]) -> Res<Vec<u8>> {
+    alg.digest(data)
 }
