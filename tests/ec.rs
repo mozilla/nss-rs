@@ -219,9 +219,17 @@ fn ecdsa_check(curve: Curve, expected_len: usize) {
     assert!(verify_ecdsa(&a.public, DATA, &signature).unwrap());
 
     assert!(!verify_ecdsa(&a.public, b"not DATA", &signature).unwrap());
-    let mut tampered = signature;
+    let mut tampered = signature.clone();
     tampered[0] ^= 1;
     assert!(!verify_ecdsa(&a.public, DATA, &tampered).unwrap());
+
+    let mut shorter = signature.clone();
+    shorter.truncate(shorter.len() - 1);
+    assert!(!verify_ecdsa(&a.public, DATA, &shorter).unwrap());
+
+    let mut longer = signature;
+    longer.push(0);
+    assert!(!verify_ecdsa(&a.public, DATA, &longer).unwrap());
 }
 
 #[test]
