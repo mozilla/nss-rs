@@ -275,7 +275,7 @@ impl<'a> SECItemBorrowed<&'a [u8]> {
         }
     }
 
-    #[deprecated(note = "use ParamItem::wrap")]
+    #[deprecated(since = "1.17.0", note = "use ParamItem::wrap")]
     #[expect(clippy::unnecessary_wraps, reason = "semver")]
     pub const fn wrap_struct<T>(v: &'a T) -> Res<Self> {
         let data = &raw const *v;
