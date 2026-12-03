@@ -14,16 +14,17 @@
 
 mod common;
 
-use std::hint::black_box;
+use std::{hint::black_box, iter};
 
 use common::{CIPHERS, DATA, SIZES, secret};
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use nss_rs::{
     constants::TLS_VERSION_1_3,
     ec::{
-        Curve, ecdh, ecdh_keygen, ecdsa_keygen, sign_ecdsa, sign_eddsa, verify_ecdsa, verify_eddsa,
+        Curve, ecdh, ecdh_keygen, ecdsa_keygen, eddsa_keygen, sign_ecdsa, sign_eddsa, verify_ecdsa,
+        verify_eddsa,
     },
-    hash::{HashAlgorithm, hash},
+    hash::HashAlgorithm,
     hkdf,
     hmac::HmacAlgorithm,
     random,
@@ -61,13 +62,13 @@ fn digest(c: &mut Criterion) {
     let mut group = c.benchmark_group("digest");
     for size in SIZES {
         let data = vec![0x5a; size];
-        for (name, alg) in [
+        for (name, hash) in [
             ("sha256", HashAlgorithm::SHA2_256),
             ("sha384", HashAlgorithm::SHA2_384),
             ("sha512", HashAlgorithm::SHA2_512),
         ] {
             group.bench_function(BenchmarkId::new(name, size), |b| {
-                b.iter(|| hash(&alg, black_box(&data)).unwrap());
+                b.iter(|| hash.digest(black_box(&data)).unwrap());
             });
         }
         group.bench_function(BenchmarkId::new("hmac_sha256", size), |b| {
@@ -78,38 +79,47 @@ fn digest(c: &mut Criterion) {
 }
 
 fn ec(c: &mut Criterion) {
-    let mut group = c.benchmark_group("ec");
-    for (name, curve) in [
-        ("x25519", Curve::X25519),
+    const NIST_CURVES: [(&str, Curve); 3] = [
         ("p256", Curve::P256),
-        ("p384", Curve::P384),
-    ] {
+        ("p384", Curve::P256),
+        ("p521", Curve::P521),
+    ];
+
+    let mut group = c.benchmark_group("ec");
+    for (name, curve) in iter::once(&("x25519", Curve::X25519)).chain(NIST_CURVES.iter()) {
         group.bench_function(BenchmarkId::new("keygen", name), |b| {
-            b.iter(|| ecdh_keygen(black_box(curve)).unwrap());
+            b.iter(|| ecdh_keygen(black_box(*curve)).unwrap());
         });
 
-        let (ours, peer) = (ecdh_keygen(curve).unwrap(), ecdh_keygen(curve).unwrap());
+        let (ours, peer) = (ecdh_keygen(*curve).unwrap(), ecdh_keygen(*curve).unwrap());
         group.bench_function(BenchmarkId::new("ecdh", name), |b| {
             b.iter(|| ecdh(&ours.private, black_box(&peer.public)).unwrap());
         });
     }
 
-    for (name, curve, sign, verify) in [
-        (
-            "p256",
-            Curve::P256,
-            sign_ecdsa as fn(&_, &_) -> _,
-            verify_ecdsa as fn(&_, &_, &_) -> _,
-        ),
-        ("ed25519", Curve::Ed25519, sign_eddsa, verify_eddsa),
-    ] {
+    group.bench_function(BenchmarkId::new("keygen", "ed25519"), |b| {
+        b.iter(|| eddsa_keygen(black_box(Curve::Ed25519)).unwrap());
+    });
+
+    let kp = eddsa_keygen(Curve::Ed25519).unwrap();
+    let sig = sign_eddsa(&kp.private, DATA).unwrap();
+    group.bench_function(BenchmarkId::new("sign", "ed25519"), |b| {
+        b.iter(|| sign_eddsa(&kp.private, black_box(DATA)).unwrap());
+    });
+    group.bench_function(BenchmarkId::new("verify", "ed25519"), |b| {
+        b.iter(|| assert!(verify_eddsa(&kp.public, black_box(DATA), &sig).unwrap()));
+    });
+
+    for (name, curve) in NIST_CURVES {
+        // Leave the keygen benchmark for these to `ecdh_keygen`, which is close enough.
+
         let kp = ecdsa_keygen(curve).unwrap();
-        let sig = sign(&kp.private, DATA).unwrap();
+        let sig = sign_ecdsa(&kp.private, None, DATA).unwrap();
         group.bench_function(BenchmarkId::new("sign", name), |b| {
-            b.iter(|| sign(&kp.private, black_box(DATA)).unwrap());
+            b.iter(|| sign_ecdsa(&kp.private, None, black_box(DATA)).unwrap());
         });
         group.bench_function(BenchmarkId::new("verify", name), |b| {
-            b.iter(|| assert!(verify(&kp.public, black_box(DATA), &sig).unwrap()));
+            b.iter(|| assert!(verify_ecdsa(&kp.public, None, black_box(DATA), &sig).unwrap()));
         });
     }
     group.finish();
