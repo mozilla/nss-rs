@@ -20,10 +20,10 @@ use crate::{
     },
     err::Res,
     p11::{
-        self, CK_BBOOL, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CK_ULONG, CKA_DERIVE, CKA_SIGN,
-        CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA, CKM_HKDF_DERIVE, CKM_HKDF_KEY_GEN,
-        CKM_SHA256, CKM_SHA384, CKM_SHA512, PK11_ImportDataKey, PK11Origin, PK11SymKey, Slot,
-        SymKey, random,
+        self, CK_ATTRIBUTE_TYPE, CK_BBOOL, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CK_ULONG,
+        CKA_DERIVE, CKA_SIGN, CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA,
+        CKM_HKDF_DERIVE, CKM_HKDF_KEY_GEN, CKM_SHA256, CKM_SHA384, CKM_SHA512, PK11_ImportDataKey,
+        PK11Origin, PK11SymKey, Slot, SymKey, random,
     },
 };
 
@@ -52,6 +52,29 @@ pub enum HkdfAlgorithm {
     HKDF_SHA2_256,
     HKDF_SHA2_384,
     HKDF_SHA2_512,
+}
+
+impl HkdfAlgorithm {
+    pub(crate) const fn hash_len(self) -> usize {
+        match self {
+            Self::HKDF_SHA2_256 => 32,
+            Self::HKDF_SHA2_384 => 48,
+            Self::HKDF_SHA2_512 => 64,
+        }
+    }
+}
+
+const MAX_HASH_LEN: usize = HkdfAlgorithm::HKDF_SHA2_512.hash_len();
+
+impl TryFrom<Cipher> for HkdfAlgorithm {
+    type Error = Error;
+    fn try_from(cipher: Cipher) -> Res<Self> {
+        match cipher {
+            TLS_AES_128_GCM_SHA256 | TLS_CHACHA20_POLY1305_SHA256 => Ok(Self::HKDF_SHA2_256),
+            TLS_AES_256_GCM_SHA384 => Ok(Self::HKDF_SHA2_384),
+            _ => Err(Error::UnsupportedCipher),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -97,16 +120,16 @@ impl<'a, T: Sized + 'a> ParamItem<'a, T> {
     }
 }
 
-const MAX_KEY_SIZE: usize = 48;
-const fn key_size(version: Version, cipher: Cipher) -> Res<usize> {
+pub(crate) fn tls13_kdf(version: Version, cipher: Cipher) -> Res<HkdfAlgorithm> {
     if version != TLS_VERSION_1_3 {
         return Err(Error::UnsupportedVersion);
     }
-    let size = match cipher {
-        TLS_AES_128_GCM_SHA256 | TLS_CHACHA20_POLY1305_SHA256 => 32,
-        TLS_AES_256_GCM_SHA384 => 48,
-        _ => return Err(Error::UnsupportedCipher),
-    };
+    HkdfAlgorithm::try_from(cipher)
+}
+
+const MAX_KEY_SIZE: usize = HkdfAlgorithm::HKDF_SHA2_384.hash_len();
+fn key_size(version: Version, cipher: Cipher) -> Res<usize> {
+    let size = tls13_kdf(version, cipher)?.hash_len();
     debug_assert!(size <= MAX_KEY_SIZE);
     Ok(size)
 }
@@ -228,6 +251,10 @@ impl Hkdf {
         SymKey::from_ptr(ptr)
     }
 
+    pub(crate) fn generate_secret(&self) -> Res<SymKey> {
+        self.import_secret(&random::<MAX_HASH_LEN>()[..self.kdf.hash_len()])
+    }
+
     const fn mech(&self) -> CK_MECHANISM_TYPE {
         match self.kdf {
             HkdfAlgorithm::HKDF_SHA2_256 => CKM_SHA256,
@@ -286,6 +313,19 @@ impl Hkdf {
     }
 
     pub fn expand_key(&self, prk: &SymKey, info: &[u8], key_mech: KeyMechanism) -> Res<SymKey> {
+        self.expand_key_with_mech(prk, info, key_mech.mech(), CKA_DERIVE, key_mech.len())
+    }
+
+    /// HKDF-Expand directly into a key for the given PKCS#11 mechanism and operation,
+    /// so that the output never leaves the token.
+    pub(crate) fn expand_key_with_mech(
+        &self,
+        prk: &SymKey,
+        info: &[u8],
+        mech: CK_MECHANISM_TYPE,
+        operation: CK_ATTRIBUTE_TYPE,
+        len: usize,
+    ) -> Res<SymKey> {
         crate::init()?;
 
         let mut params = self.expand_params(info)?;
@@ -295,9 +335,9 @@ impl Hkdf {
                 **prk,
                 CKM_HKDF_DERIVE,
                 params_item.ptr(),
-                key_mech.mech(),
-                CKA_DERIVE,
-                c_int::try_from(key_mech.len())?,
+                mech,
+                operation,
+                c_int::try_from(len)?,
             )
         };
         SymKey::from_ptr(okm)
