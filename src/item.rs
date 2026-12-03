@@ -211,7 +211,8 @@ pub struct SECItemBorrowed<T> {
 impl<T: AsRef<[u8]>> SECItemBorrowed<T> {
     /// Return contents as a slice.
     #[must_use]
-    #[cfg_attr(not(test), deprecated)] // TODO: switch back to `cfg(test)`
+    // TODO: switch to just `cfg(test)` with https://github.com/mozilla/nss-rs/issues/384
+    #[cfg_attr(not(test), deprecated(since = "0.17.0"))]
     pub fn as_slice(&self) -> &[u8] {
         unsafe { self.inner.as_slice() }
     }
@@ -237,7 +238,7 @@ impl<T: AsRef<[u8]>> SECItemBorrowed<T> {
 }
 
 impl<'a> SECItemBorrowed<&'a [u8]> {
-    /// Create an empty `SECItemBorrowed`.
+    /// Create an empty [`SECItemBorrowed`].
     ///
     /// This can be used to pass an empty, read-only item as an argument.
     #[must_use]
@@ -258,19 +259,22 @@ impl<'a> SECItemBorrowed<&'a [u8]> {
     /// const also, something that the C code does not ensure, because `SECItem.data`
     /// is a plain `unsigned char*` rather than a `const unsigned char*`.
     ///
+    /// NSS often requires that `SECItem.data == NULL` when `SECItem.len == 0`.
+    /// That would argue for passing `null_mut()` on an empty buffer.
+    /// We do not, because some NSS functions change behavior depending on
+    /// whether `SECItem.data` is `NULL`.
+    ///
+    /// Calls that need to pass `SECItem.data == NULL` can use [`make_empty`].
+    ///
     /// # Panics
     /// If the slice is so large that it is longer than a `c_uint` can handle.
     ///
     /// [`wrap_mut`]: Self::wrap_mut
+    /// [`make_empty`]: Self::make_empty
     #[must_use]
     pub const fn wrap(buf: &'a [u8]) -> Self {
-        let data = if buf.is_empty() {
-            ptr::null_mut()
-        } else {
-            buf.as_ptr().cast_mut().cast()
-        };
         Self {
-            inner: SECItem::raw(data, buf.len()),
+            inner: SECItem::raw(buf.as_ptr().cast_mut().cast(), buf.len()),
             phantom_data: PhantomData,
         }
     }
@@ -301,23 +305,25 @@ impl<'a> SECItemBorrowed<&'a mut [u8]> {
     /// This has to be restricted to those functions that limit their actions to
     /// writing to the memory they are provided.
     ///
+    /// See [`SECItemBorrowed::wrap`] for more on what it means to pass this an
+    /// empty buffer.
+    ///
     /// # Panics
     /// If the slice is so large that it is longer than a `c_uint` can handle.
     #[must_use]
     pub const fn wrap_mut(buf: &'a mut [u8]) -> Self {
-        let data = if buf.is_empty() {
-            ptr::null_mut()
-        } else {
-            buf.as_mut_ptr().cast()
-        };
         Self {
-            inner: SECItem::raw(data, buf.len()),
+            inner: SECItem::raw(buf.as_mut_ptr().cast(), buf.len()),
             phantom_data: PhantomData,
         }
     }
 }
 
 /// A `SECItem` that borrows a struct, for passing PKCS#11 mechanism parameters.
+///
+/// This is intended for use with read-only parameters only. However, NSS will
+/// sometimes write to some of the fields of these structs. That makes using
+/// this super unsafe, such that you need to properly understand the function.
 ///
 /// Creating this object is safe, but using it is dangerous in the same way as
 /// [`SECItemBorrowed::wrap`]: the resulting `SECItem` can only be passed to
@@ -384,15 +390,22 @@ mod tests {
         assert_eq!(&buf, &[0xff, 2, 3], "buf receives only the write");
     }
 
-    /// An empty slice is null, no matter how it is created.
+    /// An empty slice is null, unless it points .
     #[test]
     fn wrap_empty() {
         assert!(SECItemBorrowed::wrap(&[]).as_slice().is_empty());
         assert!(SECItemBorrowed::make_empty().as_slice().is_empty());
-
         assert!(unsafe { (*SECItemBorrowed::make_empty().as_ptr()).data }.is_null());
-        assert!(unsafe { (*SECItemBorrowed::wrap(&[]).as_ptr()).data }.is_null());
-        assert!(unsafe { (*SECItemBorrowed::wrap_mut(&mut []).as_mut_ptr()).data }.is_null());
+
+        let mut empty = [];
+        assert_eq!(
+            unsafe { (*SECItemBorrowed::wrap(&empty).as_ptr()).data },
+            empty.as_mut_ptr()
+        );
+        assert_eq!(
+            unsafe { (*SECItemBorrowed::wrap_mut(&mut empty).as_mut_ptr()).data },
+            empty.as_mut_ptr()
+        );
     }
 
     #[test]
