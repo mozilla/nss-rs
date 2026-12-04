@@ -211,7 +211,7 @@ mod test {
     };
 
     use super::{Interval, PRTime, Time, TimeZero, get_base, init};
-    use crate::err::Res;
+    use crate::err::{Error, Res};
 
     #[test]
     fn convert_stable() {
@@ -255,12 +255,13 @@ mod test {
         init();
         let base = get_base();
         let t = Time::try_from(PRTime::MIN + base.prtime);
-        #[cfg(windows)]
-        assert_eq!(t, Err(crate::err::Error::TimeTravel));
-        #[cfg(not(windows))]
-        {
-            let d = Duration::from_micros(PRTime::MIN.unsigned_abs());
-            assert_eq!(t, Ok(Time::from(base.instant.checked_sub(d).unwrap())));
+        let d = Duration::from_micros(PRTime::MIN.unsigned_abs());
+        let instant = base.instant.checked_sub(d);
+        // Before Rust 1.102, Windows `Instant` can't precede its `QueryPerformanceCounter` epoch.
+        if cfg!(windows) && instant.is_none() {
+            assert_eq!(t, Err(Error::TimeTravel));
+        } else {
+            assert_eq!(t, Ok(Time::from(instant.unwrap())));
         }
     }
 
