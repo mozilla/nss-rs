@@ -23,9 +23,10 @@ use crate::{
     err::{Error, Res, sec::SEC_ERROR_BAD_DATA},
     item::SECItemBorrowed,
     p11::{
-        self, CK_ATTRIBUTE_TYPE, CK_MECHANISM_TYPE, CKA_DECRYPT, CKA_ENCRYPT, CKA_NSS_MESSAGE,
-        CKG_GENERATE_COUNTER_XOR, CKG_NO_GENERATE, CKM_AES_GCM, CKM_CHACHA20_POLY1305, Context,
-        PK11_AEADOp, PK11_CreateContextBySymKey,
+        self, CK_ATTRIBUTE_TYPE, CK_MECHANISM_TYPE, CKA_DECRYPT, CKA_ENCRYPT, CKA_FLAGS_ONLY,
+        CKA_NSS_MESSAGE, CKF_DECRYPT, CKF_ENCRYPT, CKG_GENERATE_COUNTER_XOR, CKG_NO_GENERATE,
+        CKM_AES_GCM, CKM_CHACHA20_POLY1305, Context, PK11_AEADOp, PK11_CreateContextBySymKey,
+        PK11_ImportSymKeyWithFlags, PK11Origin::PK11_OriginUnwrap, PRBool,
     },
     secstatus_to_res,
 };
@@ -260,12 +261,14 @@ impl Aead {
 
         let key_item = SECItemBorrowed::wrap(key);
         let ptr = unsafe {
-            p11::PK11_ImportSymKey(
+            PK11_ImportSymKeyWithFlags(
                 *slot,
                 algorithm.p11_mech(),
-                p11::PK11Origin::PK11_OriginUnwrap,
-                CKA_ENCRYPT | CKA_DECRYPT,
+                PK11_OriginUnwrap,
+                CKA_FLAGS_ONLY,
                 key_item.as_ptr().cast_mut(), // const_cast!
+                CKF_ENCRYPT | CKF_DECRYPT,
+                PRBool::from(false),
                 null_mut(),
             )
         };
