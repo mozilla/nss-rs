@@ -4,6 +4,12 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::allow_attributes,
+    reason = "clippy in rust 1.95 doesn't respect allow-unwrap-in-tests"
+)]
+
 use nss_rs::{
     Error,
     ec::{
