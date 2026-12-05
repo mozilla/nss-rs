@@ -87,11 +87,6 @@ pub const OID_X25519_BYTES: &[u8] = &[
     0x2b, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01,
 ];
 
-#[deprecated(since = "0.14.0", note = "use der::object_id")]
-pub fn object_id(val: &[u8]) -> Result<Vec<u8>, Error> {
-    der::object_id(val)
-}
-
 fn ec_curve_to_oid(alg: &EcCurve) -> Vec<u8> {
     match alg {
         EcCurve::X25519 => OID_X25519_BYTES.to_vec(),
