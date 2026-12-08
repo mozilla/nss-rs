@@ -256,13 +256,13 @@ mod test {
         let base = get_base();
         let t = Time::try_from(PRTime::MIN + base.prtime);
         let d = Duration::from_micros(PRTime::MIN.unsigned_abs());
-        let instant = base.instant.checked_sub(d);
         // Before Rust 1.102, Windows `Instant` can't precede its `QueryPerformanceCounter` epoch.
-        if cfg!(windows) && instant.is_none() {
-            assert_eq!(t, Err(Error::TimeTravel));
-        } else {
-            assert_eq!(t, Ok(Time::from(instant.unwrap())));
-        }
+        let expected = base
+            .instant
+            .checked_sub(d)
+            .map(Time::from)
+            .ok_or(Error::TimeTravel);
+        assert_eq!(t, expected);
     }
 
     #[test]
