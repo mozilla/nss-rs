@@ -9,9 +9,10 @@
 use std::ptr;
 
 use crate::{
-    Error, SECItemBorrowed, SymKey,
+    Error, SymKey,
     err::IntoResult as _,
     hash::{self, HashAlgorithm},
+    item::SECItemBorrowed,
     p11::{
         CK_MECHANISM_TYPE, CKA_SIGN, CKM_SHA256_HMAC, CKM_SHA384_HMAC, CKM_SHA512_HMAC,
         PK11_CreateContextBySymKey, PK11_DigestFinal, PK11_DigestOp, PK11_ImportSymKey, PK11Origin,
@@ -28,20 +29,6 @@ pub enum HmacAlgorithm {
     HMAC_SHA2_256,
     HMAC_SHA2_384,
     HMAC_SHA2_512,
-}
-
-#[deprecated(since = "0.16.3", note = "use HmacAlgorithm::hash_alg instead")]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "API compatibility")]
-#[must_use]
-pub const fn hmac_alg_to_hash_alg(alg: &HmacAlgorithm) -> HashAlgorithm {
-    alg.hash_alg()
-}
-
-#[deprecated(since = "0.16.3", note = "use HmacAlgorithm::hmac_len instead")]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "API compatibility")]
-#[must_use]
-pub const fn hmac_alg_to_hmac_len(alg: &HmacAlgorithm) -> usize {
-    alg.hmac_len()
 }
 
 /// Calculate the HMAC of `data` using a `key` as bytes.
@@ -102,7 +89,7 @@ impl HmacAlgorithm {
                 self.ckm(),
                 PK11Origin::PK11_OriginUnwrap,
                 CKA_SIGN,
-                SECItemBorrowed::wrap(key)?.as_mut(),
+                SECItemBorrowed::wrap(key).as_ptr().cast_mut(), // ! const_cast
                 ptr::null_mut(),
             )
         }
@@ -118,7 +105,7 @@ impl HmacAlgorithm {
 
         let param = SECItemBorrowed::make_empty();
         let context =
-            unsafe { PK11_CreateContextBySymKey(self.ckm(), CKA_SIGN, **key, param.as_ref()) }
+            unsafe { PK11_CreateContextBySymKey(self.ckm(), CKA_SIGN, **key, param.as_ptr()) }
                 .into_result()?;
 
         unsafe { PK11_DigestOp(*context, data.as_ptr(), data_len) }.into_result()?;
