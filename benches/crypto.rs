@@ -114,12 +114,12 @@ fn ec(c: &mut Criterion) {
         // Leave the keygen benchmark for these to `ecdh_keygen`, which is close enough.
 
         let kp = ecdsa_keygen(curve).unwrap();
-        let sig = sign_ecdsa(&kp.private, None, DATA).unwrap();
+        let sig = sign_ecdsa(&kp.private, HashAlgorithm::SHA2_256, DATA).unwrap();
         group.bench_function(BenchmarkId::new("sign", name), |b| {
-            b.iter(|| sign_ecdsa(&kp.private, None, black_box(DATA)).unwrap());
+            b.iter(|| sign_ecdsa(&kp.private, HashAlgorithm::SHA2_256, black_box(DATA)).unwrap());
         });
         group.bench_function(BenchmarkId::new("verify", name), |b| {
-            b.iter(|| assert!(verify_ecdsa(&kp.public, None, black_box(DATA), &sig).unwrap()));
+            b.iter(|| assert!(verify_ecdsa(&kp.public, HashAlgorithm::SHA2_256, black_box(DATA), &sig).unwrap()));
         });
     }
     group.finish();

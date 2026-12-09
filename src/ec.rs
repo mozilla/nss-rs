@@ -260,14 +260,14 @@ pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
 }
 
 fn sign_internal(
-    private_key: &PrivateKey,
+    secret_key: &PrivateKey,
     data: &[u8],
     mechanism: CK_MECHANISM_TYPE,
 ) -> Res<Vec<u8>> {
     init()?;
 
     // The buffer has to be exactly the right size: Ed25519 rejects anything else.
-    let expected_len = usize::try_from(unsafe { p11::PK11_SignatureLen(**private_key) })
+    let expected_len = usize::try_from(unsafe { p11::PK11_SignatureLen(**secret_key) })
         .map_err(|_| Error::InvalidInput)?;
     if expected_len == 0 {
         return Err(Error::InvalidInput);
@@ -278,7 +278,7 @@ fn sign_internal(
 
     secstatus_to_res(unsafe {
         p11::PK11_SignWithMechanism(
-            **private_key,
+            **secret_key,
             mechanism,
             ptr::null_mut(),
             signature.as_mut_ptr(),
@@ -293,29 +293,31 @@ fn sign_internal(
 }
 
 /// Pick an ECDSA mechanism, using the optionally-specified hash algorithm.
-const fn ecdsa_mech(hash: Option<HashAlgorithm>) -> CK_MECHANISM_TYPE {
+const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
     match hash {
-        Some(HashAlgorithm::SHA2_256) => CKM_ECDSA_SHA256,
-        Some(HashAlgorithm::SHA2_384) => CKM_ECDSA_SHA384,
-        Some(HashAlgorithm::SHA2_512) => CKM_ECDSA_SHA512,
-        None => CKM_ECDSA,
+        HashAlgorithm::SHA2_256 => CKM_ECDSA_SHA256,
+        HashAlgorithm::SHA2_384 => CKM_ECDSA_SHA384,
+        HashAlgorithm::SHA2_512 => CKM_ECDSA_SHA512,
     }
 }
 
 /// Generate an ECDSA signature.
 ///
-/// This uses the identified hash if `hash` is `Some()`;
-/// otherwise, NSS picks a hash based on the size of the key.
-pub fn sign_ecdsa(
-    private_key: &PrivateKey,
-    hash: Option<HashAlgorithm>,
-    data: &[u8],
-) -> Res<Vec<u8>> {
-    sign_internal(private_key, data, ecdsa_mech(hash))
+/// This signs a hash over the input with the chosen hash,
+/// then generates a signature.
+pub fn sign_ecdsa(secret_key: &PrivateKey, hash: HashAlgorithm, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, ecdsa_mech(hash))
 }
 
-pub fn sign_eddsa(private_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
-    sign_internal(private_key, data, CKM_EDDSA)
+/// Generate an ECDSA signature without hashing.
+///
+/// In many cases, you will be looking for [`sign_ecdsa`] instead.
+pub fn sign_ecdsa_raw(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, CKM_ECDSA)
+}
+
+pub fn sign_eddsa(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, CKM_EDDSA)
 }
 
 fn verify_internal(
@@ -348,16 +350,20 @@ fn verify_internal(
 }
 
 /// Validate an ECDSA signature.
-///
-/// This uses the identified hash if `hash` is `Some()`;
-/// otherwise, NSS picks a hash based on the size of the key.
 pub fn verify_ecdsa(
     public_key: &PublicKey,
-    hash: Option<HashAlgorithm>,
+    hash: HashAlgorithm,
     data: &[u8],
     signature: &[u8],
 ) -> Res<bool> {
     verify_internal(public_key, data, signature, ecdsa_mech(hash))
+}
+
+/// Validate an ECDSA digest signature.
+///
+/// See [`sign_ecdsa_raw`] for more.
+pub fn verify_ecdsa_raw(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
+    verify_internal(public_key, data, signature, CKM_ECDSA)
 }
 
 pub fn verify_eddsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {

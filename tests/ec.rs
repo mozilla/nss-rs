@@ -15,7 +15,8 @@ use nss_rs::{
     ec::{
         Curve, convert_to_public, ecdh, ecdh_keygen, ecdh_keygen_extractable, ecdsa_keygen,
         ecdsa_keygen_extractable, eddsa_keygen, eddsa_keygen_extractable, export_pkcs8, export_raw,
-        import_pkcs8, sign_ecdsa, sign_eddsa, verify_ecdsa, verify_eddsa,
+        import_pkcs8, sign_ecdsa, sign_ecdsa_raw, sign_eddsa, verify_ecdsa, verify_ecdsa_raw,
+        verify_eddsa,
     },
     hash::HashAlgorithm,
 };
@@ -183,8 +184,8 @@ fn pkcs8_ecdsa() {
         let imported = import_pkcs8(&buf).unwrap();
         let converted = convert_to_public(&imported).unwrap();
 
-        let signature = sign_ecdsa(&imported, None, DATA).unwrap();
-        assert!(verify_ecdsa(&converted, None, DATA, &signature).unwrap());
+        let signature = sign_ecdsa(&imported, HashAlgorithm::SHA2_256, DATA).unwrap();
+        assert!(verify_ecdsa(&converted, HashAlgorithm::SHA2_256, DATA, &signature).unwrap());
     }
 }
 #[test]
@@ -226,22 +227,22 @@ fn ecdsa_check(curve: Curve, expected_len: usize) {
         HashAlgorithm::SHA2_384,
         HashAlgorithm::SHA2_512,
     ] {
-        let signature = sign_ecdsa(&a.private, Some(hash), DATA).unwrap();
+        let signature = sign_ecdsa(&a.private, hash, DATA).unwrap();
         assert_eq!(signature.len(), expected_len);
-        assert!(verify_ecdsa(&a.public, Some(hash), DATA, &signature).unwrap());
+        assert!(verify_ecdsa(&a.public, hash, DATA, &signature).unwrap());
 
-        assert!(!verify_ecdsa(&a.public, Some(hash), b"not DATA", &signature).unwrap());
+        assert!(!verify_ecdsa(&a.public, hash, b"not DATA", &signature).unwrap());
         let mut tampered = signature.clone();
         tampered[0] ^= 1;
-        assert!(!verify_ecdsa(&a.public, Some(hash), DATA, &tampered).unwrap());
+        assert!(!verify_ecdsa(&a.public, hash, DATA, &tampered).unwrap());
 
         let mut shorter = signature.clone();
         shorter.truncate(shorter.len() - 1);
-        assert!(!verify_ecdsa(&a.public, Some(hash), DATA, &shorter).unwrap());
+        assert!(!verify_ecdsa(&a.public, hash, DATA, &shorter).unwrap());
 
         let mut longer = signature;
         longer.push(0);
-        assert!(!verify_ecdsa(&a.public, Some(hash), DATA, &longer).unwrap());
+        assert!(!verify_ecdsa(&a.public, hash, DATA, &longer).unwrap());
     }
 }
 
@@ -258,6 +259,60 @@ fn ecdsa_p384() {
 #[test]
 fn ecdsa_p521() {
     ecdsa_check(Curve::P521, 132);
+}
+
+fn ecdsa_raw_check(curve: Curve, expected_len: usize) {
+    fixture_init();
+
+    let a = ecdsa_keygen(curve).unwrap();
+    for hash in [
+        HashAlgorithm::SHA2_256,
+        HashAlgorithm::SHA2_384,
+        HashAlgorithm::SHA2_512,
+    ] {
+        let digest = hash.digest(DATA).unwrap();
+        let signature = sign_ecdsa_raw(&a.private, &digest).unwrap();
+        assert_eq!(signature.len(), expected_len);
+        assert!(verify_ecdsa_raw(&a.public, &digest, &signature).unwrap());
+
+        // A digest signature is interchangeable with a signature over the data.
+        assert!(verify_ecdsa(&a.public, hash, DATA, &signature).unwrap());
+        let data_signature = sign_ecdsa(&a.private, hash, DATA).unwrap();
+        assert!(verify_ecdsa_raw(&a.public, &digest, &data_signature).unwrap());
+
+        // Raw data is not a digest.
+        assert!(!verify_ecdsa_raw(&a.public, DATA, &signature).unwrap());
+
+        let other_digest = hash.digest(b"not DATA").unwrap();
+        assert!(!verify_ecdsa_raw(&a.public, &other_digest, &signature).unwrap());
+
+        let mut tampered = signature.clone();
+        tampered[0] ^= 1;
+        assert!(!verify_ecdsa_raw(&a.public, &digest, &tampered).unwrap());
+
+        let mut shorter = signature.clone();
+        shorter.truncate(shorter.len() - 1);
+        assert!(!verify_ecdsa_raw(&a.public, &digest, &shorter).unwrap());
+
+        let mut longer = signature;
+        longer.push(0);
+        assert!(!verify_ecdsa_raw(&a.public, &digest, &longer).unwrap());
+    }
+}
+
+#[test]
+fn ecdsa_raw_p256() {
+    ecdsa_raw_check(Curve::P256, 64);
+}
+
+#[test]
+fn ecdsa_raw_p384() {
+    ecdsa_raw_check(Curve::P384, 96);
+}
+
+#[test]
+fn ecdsa_raw_p521() {
+    ecdsa_raw_check(Curve::P521, 132);
 }
 
 #[test]
@@ -294,9 +349,15 @@ fn check_convert_to_public() {
     // Verify a signature with both the original and converted keys.
     let signer = ecdsa_keygen(Curve::P256).expect("ecdsa_keygen");
     let converted_signer = convert_to_public(&signer.private).expect("convert_to_public");
-    let signature = sign_ecdsa(&signer.private, None, DATA).expect("sign_ecdsa");
-    assert!(verify_ecdsa(&signer.public, None, DATA, &signature).expect("orig/verify_ecdsa"));
-    assert!(verify_ecdsa(&converted_signer, None, DATA, &signature).expect("conv/verify_ecdsa"));
+    let signature = sign_ecdsa(&signer.private, HashAlgorithm::SHA2_256, DATA).expect("sign_ecdsa");
+    assert!(
+        verify_ecdsa(&signer.public, HashAlgorithm::SHA2_256, DATA, &signature)
+            .expect("orig/verify_ecdsa")
+    );
+    assert!(
+        verify_ecdsa(&converted_signer, HashAlgorithm::SHA2_256, DATA, &signature)
+            .expect("conv/verify_ecdsa")
+    );
 
     // Verify ecdh() derives the same value with a converted key.
     let pair = ecdh_keygen(Curve::P256).expect("ecdh_keygen");
