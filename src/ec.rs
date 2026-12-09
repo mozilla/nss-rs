@@ -128,6 +128,9 @@ fn ec_keygen(curve: Curve, flags: CK_FLAGS, sensitive: bool) -> Res<Keypair> {
     })
 }
 
+/// Generate an ECDH key.
+///
+/// (Since 0.17) This errors on an attempt to generate signing keys.
 pub fn ecdh_keygen(curve: Curve) -> Res<Keypair> {
     if !curve.can_ecdh() {
         // TODO: use bool::ok_or when MSRV hits 1.98
@@ -136,6 +139,7 @@ pub fn ecdh_keygen(curve: Curve) -> Res<Keypair> {
     ec_keygen(curve, CK_FLAGS::from(CKF_DERIVE), true)
 }
 
+/// Generate an ECDSA key.
 pub fn ecdsa_keygen(curve: Curve) -> Res<Keypair> {
     if !curve.can_sign() {
         return Err(Error::UnsupportedCurve);
@@ -143,10 +147,13 @@ pub fn ecdsa_keygen(curve: Curve) -> Res<Keypair> {
     ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), true)
 }
 
+/// Generate an EDDSA key.
+///
 /// Ed25519 keygen in NSS is identical to ECDSA keygen, so this is
 /// just an alias for [`ecdsa_keygen`].
 pub use ecdsa_keygen as eddsa_keygen;
 
+/// Generate an extractable ECDH key.
 pub fn ecdh_keygen_extractable(curve: Curve) -> Res<Keypair> {
     if !curve.can_ecdh() {
         return Err(Error::UnsupportedCurve);
@@ -154,6 +161,7 @@ pub fn ecdh_keygen_extractable(curve: Curve) -> Res<Keypair> {
     ec_keygen(curve, CK_FLAGS::from(CKF_DERIVE), false)
 }
 
+/// Generate an extractable ECDSA key.
 pub fn ecdsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
     if !curve.can_sign() {
         return Err(Error::UnsupportedCurve);
@@ -161,6 +169,8 @@ pub fn ecdsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
     ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), false)
 }
 
+/// Generate an extractable EDDSA key.
+///
 /// Ed25519 keygen in NSS is identical to ECDSA keygen, so this is
 /// just an alias for [`ecdsa_keygen`].
 pub use ecdsa_keygen_extractable as eddsa_keygen_extractable;
@@ -253,10 +263,7 @@ pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
 
 pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
     init()?;
-    unsafe {
-        let pk = p11::SECKEY_ConvertToPublicKey(**sk).into_result()?;
-        Ok(pk)
-    }
+    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
 }
 
 fn sign_internal(
@@ -350,6 +357,9 @@ fn verify_internal(
 }
 
 /// Validate an ECDSA signature.
+///
+/// (Since 0.17) This returns `Ok(false)` when the signature was bad.
+/// Other errors are reported as `Err`.
 pub fn verify_ecdsa(
     public_key: &PublicKey,
     hash: HashAlgorithm,
@@ -421,12 +431,12 @@ impl Ecdh {
     }
 }
 
-#[deprecated(since = "0.17.0", note = "use sign_ecdsa or sign_eddsa")]
+#[deprecated(since = "0.17.0", note = "use sign_ecdsa_raw or sign_eddsa")]
 pub fn sign(private_key: &PrivateKey, data: &[u8], mechanism: CK_MECHANISM_TYPE) -> Res<Vec<u8>> {
     sign_internal(private_key, data, mechanism)
 }
 
-#[deprecated(since = "0.17.0", note = "use verify_ecdsa or verify_eddsa")]
+#[deprecated(since = "0.17.0", note = "use verify_ecdsa_raw or verify_eddsa")]
 pub fn verify(
     public_key: &PublicKey,
     data: &[u8],

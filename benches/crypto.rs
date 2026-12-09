@@ -81,7 +81,7 @@ fn digest(c: &mut Criterion) {
 fn ec(c: &mut Criterion) {
     const NIST_CURVES: [(&str, Curve); 3] = [
         ("p256", Curve::P256),
-        ("p384", Curve::P256),
+        ("p384", Curve::P384),
         ("p521", Curve::P521),
     ];
 
@@ -119,7 +119,12 @@ fn ec(c: &mut Criterion) {
             b.iter(|| sign_ecdsa(&kp.private, HashAlgorithm::SHA2_256, black_box(DATA)).unwrap());
         });
         group.bench_function(BenchmarkId::new("verify", name), |b| {
-            b.iter(|| assert!(verify_ecdsa(&kp.public, HashAlgorithm::SHA2_256, black_box(DATA), &sig).unwrap()));
+            b.iter(|| {
+                assert!(
+                    verify_ecdsa(&kp.public, HashAlgorithm::SHA2_256, black_box(DATA), &sig)
+                        .unwrap()
+                )
+            });
         });
     }
     group.finish();
