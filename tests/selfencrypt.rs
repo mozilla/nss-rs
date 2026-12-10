@@ -9,25 +9,38 @@
 
 use nss_rs::{
     Error,
-    constants::{TLS_AES_128_GCM_SHA256, TLS_VERSION_1_3},
+    aead::AeadAlgorithms,
+    constants::{
+        TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256,
+        TLS_VERSION_1_2, TLS_VERSION_1_3,
+    },
+    hkdf::HkdfAlgorithm,
     selfencrypt::SelfEncrypt,
 };
 use test_fixture::fixture_init;
 
+fn self_encrypt() -> SelfEncrypt {
+    fixture_init();
+    SelfEncrypt::with_algorithms(HkdfAlgorithm::HKDF_SHA2_256, AeadAlgorithms::Aes128Gcm)
+        .expect("constructor works")
+}
+
 #[test]
 fn se_create() {
-    fixture_init();
-    SelfEncrypt::new(TLS_VERSION_1_3, TLS_AES_128_GCM_SHA256).expect("constructor works");
+    self_encrypt();
 }
 
 const PLAINTEXT: &[u8] = b"PLAINTEXT";
 const AAD: &[u8] = b"AAD";
 
 fn sealed() -> (SelfEncrypt, Vec<u8>) {
-    fixture_init();
-    let se = SelfEncrypt::new(TLS_VERSION_1_3, TLS_AES_128_GCM_SHA256).unwrap();
+    let se = self_encrypt();
     let sealed = se.seal(AAD, PLAINTEXT).expect("sealing works");
     (se, sealed)
+}
+
+fn round_trip(se: &SelfEncrypt) -> Vec<u8> {
+    se.open(AAD, &se.seal(AAD, PLAINTEXT).unwrap()).unwrap()
 }
 
 #[test]
@@ -105,6 +118,47 @@ fn truncate() {
 fn truncate_header() {
     let (se, _) = sealed();
     // Ciphertext too short to contain the salt (needs 2 byte header + 16 byte salt).
-    let res = se.open(AAD, &[1, 0, 0, 0, 0]);
+    let res = se.open(AAD, &[2, 0, 0, 0, 0]);
     assert_eq!(res.unwrap_err(), Error::SelfEncrypt);
+}
+
+#[test]
+fn seal_open_all_algorithms() {
+    fixture_init();
+    for kdf in [
+        HkdfAlgorithm::HKDF_SHA2_256,
+        HkdfAlgorithm::HKDF_SHA2_384,
+        HkdfAlgorithm::HKDF_SHA2_512,
+    ] {
+        for aead in [
+            AeadAlgorithms::Aes128Gcm,
+            AeadAlgorithms::Aes256Gcm,
+            AeadAlgorithms::ChaCha20Poly1305,
+        ] {
+            let se = SelfEncrypt::with_algorithms(kdf, aead).unwrap();
+            assert_eq!(round_trip(&se), PLAINTEXT, "{kdf:?} {aead:?}");
+        }
+    }
+}
+
+#[test]
+#[expect(deprecated, reason = "Tests the deprecated constructor.")]
+fn new_from_tls() {
+    fixture_init();
+    for cipher in [
+        TLS_AES_128_GCM_SHA256,
+        TLS_AES_256_GCM_SHA384,
+        TLS_CHACHA20_POLY1305_SHA256,
+    ] {
+        let se = SelfEncrypt::new(TLS_VERSION_1_3, cipher).unwrap();
+        assert_eq!(round_trip(&se), PLAINTEXT, "{cipher}");
+    }
+    assert_eq!(
+        SelfEncrypt::new(TLS_VERSION_1_2, TLS_AES_128_GCM_SHA256).unwrap_err(),
+        Error::UnsupportedVersion
+    );
+    assert_eq!(
+        SelfEncrypt::new(TLS_VERSION_1_3, 0).unwrap_err(),
+        Error::UnsupportedCipher
+    );
 }
