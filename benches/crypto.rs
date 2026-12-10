@@ -123,7 +123,7 @@ fn ec(c: &mut Criterion) {
                 assert!(
                     verify_ecdsa(&kp.public, HashAlgorithm::SHA2_256, black_box(DATA), &sig)
                         .unwrap()
-                )
+                );
             });
         });
     }
