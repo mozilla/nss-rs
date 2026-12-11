@@ -115,10 +115,50 @@ mod test {
     use test_fixture::fixture_init;
 
     use super::Unpadded;
+    use crate::Error;
+
+    const KEY: &[u8] = &[0x42; 32];
+
+    #[test]
+    fn iv_length() {
+        const DATA: &[u8] = &[0xa5; Unpadded::BLOCK_SIZE];
+
+        fixture_init();
+        let cbc = Unpadded::import_key(KEY).unwrap();
+
+        for len in [Unpadded::BLOCK_SIZE - 1, Unpadded::BLOCK_SIZE + 1] {
+            let iv = vec![0x17; len];
+            assert_eq!(cbc.encrypt(Some(&iv), DATA), Err(Error::InvalidInput));
+            assert_eq!(cbc.decrypt(Some(&iv), DATA), Err(Error::InvalidInput));
+        }
+
+        let iv = [0x17; Unpadded::BLOCK_SIZE];
+        let ct = cbc.encrypt(Some(&iv), DATA).unwrap();
+        assert_eq!(cbc.decrypt(Some(&iv), &ct).unwrap(), DATA);
+    }
+
+    #[test]
+    fn data_length() {
+        fixture_init();
+        let cbc = Unpadded::import_key(KEY).unwrap();
+
+        for blocks in 1..=3 {
+            let len = Unpadded::BLOCK_SIZE * blocks;
+            for bad in [len - 1, len + 1] {
+                let data = vec![0xa5; bad];
+                assert_eq!(cbc.encrypt(None, &data), Err(Error::InvalidInput));
+                assert_eq!(cbc.decrypt(None, &data), Err(Error::InvalidInput));
+            }
+
+            let data = vec![0xa5; len];
+            let ct = cbc.encrypt(None, &data).unwrap();
+            assert_eq!(ct.len(), len);
+            assert_eq!(cbc.decrypt(None, &ct).unwrap(), data);
+        }
+    }
 
     #[test]
     fn encrypt_decrypt() {
-        const KEY: &[u8] = &[0x42; 32];
         const IV: &[u8] = &[0x17; Unpadded::BLOCK_SIZE];
         const PLAINTEXT: &[u8] = &[0xa5; Unpadded::BLOCK_SIZE * 3];
         const ZERO_IV: Option<&[u8]> = Some(Unpadded::DEFAULT_IV);
