@@ -86,8 +86,6 @@ impl Unpadded {
     ///
     /// Uses the zero IV if `iv` is None; see [`Self::encrypt`].
     pub fn decrypt(&self, iv: Option<&[u8]>, data: &[u8]) -> Res<Vec<u8>> {
-        init()?;
-
         let (params, in_len) = Self::sanitize(iv, data.len())?;
         let mut out_len: c_uint = 0;
         let mut out = vec![0; data.len()];
