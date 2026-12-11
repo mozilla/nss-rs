@@ -13,6 +13,7 @@ use std::{
 
 use crate::{
     Error,
+    aead::AeadAlgorithms,
     constants::{
         Cipher, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256,
         TLS_VERSION_1_3, Version,
@@ -20,8 +21,9 @@ use crate::{
     err::Res,
     item::{ParamItem, SECItemBorrowed},
     p11::{
-        self, CK_ATTRIBUTE_TYPE, CK_BBOOL, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CK_ULONG,
-        CKA_DERIVE, CKA_SIGN, CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA,
+        self, CK_ATTRIBUTE_TYPE, CK_BBOOL, CK_FLAGS, CK_INVALID_HANDLE, CK_MECHANISM_TYPE,
+        CK_ULONG, CKA_DECRYPT, CKA_DERIVE, CKA_ENCRYPT, CKA_FLAGS_ONLY, CKA_SIGN, CKF_DECRYPT,
+        CKF_DERIVE, CKF_ENCRYPT, CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA,
         CKM_HKDF_DERIVE, CKM_HKDF_KEY_GEN, CKM_SHA256, CKM_SHA384, CKM_SHA512, PK11_ImportDataKey,
         PK11Origin, PK11SymKey, Slot, SymKey, random,
     },
@@ -77,20 +79,44 @@ impl TryFrom<Cipher> for HkdfAlgorithm {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive] // Preserve the ability to add more options.
 pub enum KeyMechanism {
+    Aead(AeadAlgorithms),
+    AeadDecrypt(AeadAlgorithms),
+    AeadEncrypt(AeadAlgorithms),
+    #[default]
     Hkdf,
 }
 
 impl KeyMechanism {
     const fn mech(self) -> CK_MECHANISM_TYPE {
         match self {
+            Self::Aead(aead) | Self::AeadDecrypt(aead) | Self::AeadEncrypt(aead) => aead.mech(),
             Self::Hkdf => CKM_HKDF_DERIVE,
         }
     }
 
-    const fn len(self) -> usize {
+    fn flags(self) -> CK_FLAGS {
+        CK_FLAGS::from(match self {
+            Self::Aead(_) => CKF_DECRYPT | CKF_ENCRYPT,
+            Self::AeadDecrypt(_) => CKF_DECRYPT,
+            Self::AeadEncrypt(_) => CKF_ENCRYPT,
+            Self::Hkdf => CKF_DERIVE,
+        })
+    }
+
+    const fn op(self) -> CK_ATTRIBUTE_TYPE {
         match self {
+            Self::AeadDecrypt(_) => CKA_DECRYPT,
+            Self::AeadEncrypt(_) => CKA_ENCRYPT,
+            Self::Aead(_) | Self::Hkdf => CKA_FLAGS_ONLY,
+        }
+    }
+
+    const fn n_k(self) -> usize {
+        match self {
+            Self::Aead(aead) | Self::AeadDecrypt(aead) | Self::AeadEncrypt(aead) => aead.n_k(),
             Self::Hkdf => 0, // Let the underlying module decide.
         }
     }
@@ -288,31 +314,19 @@ impl Hkdf {
     }
 
     pub fn expand_key(&self, prk: &SymKey, info: &[u8], key_mech: KeyMechanism) -> Res<SymKey> {
-        self.expand_key_with_mech(prk, info, key_mech.mech(), CKA_DERIVE, key_mech.len())
-    }
-
-    /// HKDF-Expand directly into a key for the given PKCS#11 mechanism and operation,
-    /// so that the output never leaves the token.
-    pub(crate) fn expand_key_with_mech(
-        &self,
-        prk: &SymKey,
-        info: &[u8],
-        mech: CK_MECHANISM_TYPE,
-        operation: CK_ATTRIBUTE_TYPE,
-        len: usize,
-    ) -> Res<SymKey> {
         crate::init()?;
 
         let params = self.expand_params(info)?;
         let params_item = ParamItem::wrap(&params);
         let okm = unsafe {
-            p11::PK11_Derive(
+            p11::PK11_DeriveWithFlags(
                 **prk,
                 CKM_HKDF_DERIVE,
                 params_item.as_ptr().cast_mut(), // const_cast!
-                mech,
-                operation,
-                c_int::try_from(len)?,
+                key_mech.mech(),
+                key_mech.op(),
+                c_int::try_from(key_mech.n_k())?,
+                key_mech.flags(),
             )
         };
         SymKey::from_ptr(okm)

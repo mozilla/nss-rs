@@ -76,7 +76,7 @@ impl Key {
                 l.as_ptr().cast(),
                 c_uint::try_from(l.len())?,
                 mech,
-                spec.key_len(),
+                c_uint::try_from(spec.n_k())?,
                 &raw mut secret,
             )
         }?;

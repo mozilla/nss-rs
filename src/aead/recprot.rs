@@ -23,11 +23,6 @@ use crate::{
     },
 };
 
-fn cipher_mech_and_key_len(cipher: Cipher) -> Res<(CK_MECHANISM_TYPE, c_uint)> {
-    let spec = AeadAlgorithms::try_from(cipher)?;
-    Ok((spec.p11_mech(), spec.key_len()))
-}
-
 fn make_ctx(
     mech: CK_MECHANISM_TYPE,
     op: CK_ATTRIBUTE_TYPE,
@@ -109,18 +104,18 @@ impl RecordProtection {
         prefix: &str,
         mode: Mode,
     ) -> Res<Self> {
-        let (mech, key_len) = cipher_mech_and_key_len(cipher)?;
+        let spec = AeadAlgorithms::try_from(cipher)?;
         let key = expand_label(
             version,
             cipher,
             secret,
             &format!("{prefix}key"),
-            mech,
-            key_len,
+            spec.mech(),
+            c_uint::try_from(spec.n_k())?,
         )?;
         let nonce_base: [u8; NONCE_LEN] =
             expand_label_buf(version, cipher, secret, &format!("{prefix}iv"))?;
-        let ctx = make_ctx(mech, mode.p11mode(), &key, &nonce_base)?;
+        let ctx = make_ctx(spec.mech(), mode.p11mode(), &key, &nonce_base)?;
         Ok(Self { ctx, nonce_base })
     }
 }
