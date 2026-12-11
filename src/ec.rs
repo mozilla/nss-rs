@@ -6,8 +6,6 @@
 
 use std::ptr;
 
-use log::trace;
-
 use crate::{
     PrivateKey, PublicKey, Res, der,
     err::{Error, IntoResult as _, sec::SEC_ERROR_BAD_SIGNATURE, secstatus_to_res},
@@ -47,6 +45,12 @@ impl Curve {
     #[must_use]
     pub const fn can_ecdh(self) -> bool {
         matches!(self, Self::P256 | Self::P384 | Self::P521 | Self::X25519)
+    }
+
+    /// Whether this is a NIST curve (P-256, P-384, and P-521).
+    #[must_use]
+    pub const fn is_nist_curve(self) -> bool {
+        matches!(self, Self::P256 | Self::P384 | Self::P521)
     }
 
     const fn to_mechanism(self) -> CK_MECHANISM_TYPE {
@@ -118,17 +122,15 @@ fn ec_keygen(curve: Curve, flags: CK_FLAGS, sensitive: bool) -> Res<Keypair> {
     };
     assert_eq!(secret_ptr.is_null(), public_ptr.is_null());
 
-    let sk = PrivateKey::from_ptr(secret_ptr)?;
-    let pk = PublicKey::from_ptr(public_ptr)?;
-    trace!("Generated key pair: sk={sk:?} pk={pk:?}");
-
     Ok(Keypair {
-        public: pk,
-        private: sk,
+        public: PublicKey::from_ptr(public_ptr)?,
+        private: PrivateKey::from_ptr(secret_ptr)?,
     })
 }
 
 /// Generate an ECDH key.
+///
+/// The secret key cannot be exported; see [`ecdh_keygen_extractable`].
 ///
 /// (Since 0.17) This errors on an attempt to generate signing keys.
 pub fn ecdh_keygen(curve: Curve) -> Res<Keypair> {
@@ -140,8 +142,12 @@ pub fn ecdh_keygen(curve: Curve) -> Res<Keypair> {
 }
 
 /// Generate an ECDSA key.
+///
+/// The secret key cannot be exported; see [`ecdsa_keygen_extractable`].
+///
+/// This only works for NIST curves (see [`Curve::is_nist_curve`]).
 pub fn ecdsa_keygen(curve: Curve) -> Res<Keypair> {
-    if !curve.can_sign() {
+    if !curve.can_sign() || !curve.is_nist_curve() {
         return Err(Error::UnsupportedCurve);
     }
     ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), true)
@@ -149,11 +155,19 @@ pub fn ecdsa_keygen(curve: Curve) -> Res<Keypair> {
 
 /// Generate an EDDSA key.
 ///
-/// Ed25519 keygen in NSS is identical to ECDSA keygen, so this is
-/// just an alias for [`ecdsa_keygen`].
-pub use ecdsa_keygen as eddsa_keygen;
+/// The secret key cannot be exported; see [`eddsa_keygen_extractable`].
+///
+/// This only works for [`Curve::Ed25519`].
+pub fn eddsa_keygen(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), true)
+}
 
 /// Generate an extractable ECDH key.
+///
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
 pub fn ecdh_keygen_extractable(curve: Curve) -> Res<Keypair> {
     if !curve.can_ecdh() {
         return Err(Error::UnsupportedCurve);
@@ -162,8 +176,10 @@ pub fn ecdh_keygen_extractable(curve: Curve) -> Res<Keypair> {
 }
 
 /// Generate an extractable ECDSA key.
+///
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
 pub fn ecdsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
-    if !curve.can_sign() {
+    if !curve.can_sign() || !curve.is_nist_curve() {
         return Err(Error::UnsupportedCurve);
     }
     ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), false)
@@ -171,9 +187,13 @@ pub fn ecdsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
 
 /// Generate an extractable EDDSA key.
 ///
-/// Ed25519 keygen in NSS is identical to ECDSA keygen, so this is
-/// just an alias for [`ecdsa_keygen`].
-pub use ecdsa_keygen_extractable as eddsa_keygen_extractable;
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
+pub fn eddsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), false)
+}
 
 pub fn export_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
     init()?;
@@ -237,6 +257,11 @@ pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
     Ok(key_item.as_slice().to_owned())
 }
 
+pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
+    init()?;
+    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
+}
+
 pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
     init()?;
     let sym_key = unsafe {
@@ -259,11 +284,6 @@ pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
 
     let key = sym_key.key_data()?;
     Ok(key.to_vec())
-}
-
-pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
-    init()?;
-    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
 }
 
 fn sign_internal(
@@ -323,6 +343,7 @@ pub fn sign_ecdsa_raw(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
     sign_internal(secret_key, data, CKM_ECDSA)
 }
 
+/// Generate an EDDSA signature.
 pub fn sign_eddsa(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
     sign_internal(secret_key, data, CKM_EDDSA)
 }

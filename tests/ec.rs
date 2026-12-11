@@ -76,10 +76,23 @@ fn keygen_p521() {
 fn keygen_ed25519() {
     fixture_init();
 
-    let key = ecdsa_keygen(Curve::Ed25519).unwrap();
+    let key = eddsa_keygen(Curve::Ed25519).unwrap();
 
     // Not valid for HPKE because keyType = edKey
     assert!(key.public.key_data().is_err());
+}
+
+#[test]
+fn ecdh_keygen_invalid() {
+    fixture_init();
+    assert!(matches!(
+        ecdh_keygen(Curve::Ed25519),
+        Err(Error::UnsupportedCurve)
+    ));
+    assert!(matches!(
+        ecdh_keygen_extractable(Curve::Ed25519),
+        Err(Error::UnsupportedCurve)
+    ));
 }
 
 #[test]
@@ -325,6 +338,44 @@ fn ecdsa_x25519() {
 }
 
 #[test]
+fn ecdsa_ed25519() {
+    fixture_init();
+    assert_eq!(
+        ecdsa_keygen(Curve::Ed25519).unwrap_err(),
+        Error::UnsupportedCurve
+    );
+    assert_eq!(
+        ecdsa_keygen_extractable(Curve::Ed25519).unwrap_err(),
+        Error::UnsupportedCurve
+    );
+}
+
+#[test]
+fn eddsa_nist() {
+    fixture_init();
+    for curve in [Curve::P256, Curve::P384, Curve::P521] {
+        assert_eq!(eddsa_keygen(curve).unwrap_err(), Error::UnsupportedCurve);
+        assert_eq!(
+            eddsa_keygen_extractable(curve).unwrap_err(),
+            Error::UnsupportedCurve
+        );
+    }
+}
+
+#[test]
+fn eddsa_x25519() {
+    fixture_init();
+    assert_eq!(
+        eddsa_keygen(Curve::X25519).unwrap_err(),
+        Error::UnsupportedCurve
+    );
+    assert_eq!(
+        eddsa_keygen_extractable(Curve::X25519).unwrap_err(),
+        Error::UnsupportedCurve
+    );
+}
+
+#[test]
 fn ed25519() {
     fixture_init();
 
@@ -334,9 +385,17 @@ fn ed25519() {
     assert!(verify_eddsa(&a.public, DATA, &signature).unwrap());
 
     assert!(!verify_eddsa(&a.public, b"not DATA", &signature).unwrap());
-    let mut tampered = signature;
+    let mut tampered = signature.clone();
     tampered[0] ^= 1;
     assert!(!verify_eddsa(&a.public, DATA, &tampered).unwrap());
+
+    let mut shorter = signature.clone();
+    shorter.truncate(shorter.len() - 1);
+    assert!(!verify_eddsa(&a.public, DATA, &shorter).unwrap());
+
+    let mut longer = signature;
+    longer.push(0);
+    assert!(!verify_eddsa(&a.public, DATA, &longer).unwrap());
 }
 
 /// Check that `convert_to_public()` returns keys that work the same as the original key.
