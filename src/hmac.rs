@@ -11,7 +11,7 @@ use std::ptr;
 use crate::{
     Error, SymKey,
     err::IntoResult as _,
-    hash::{self, HashAlgorithm},
+    hash::HashAlgorithm,
     item::SECItemBorrowed,
     p11::{
         CK_MECHANISM_TYPE, CKA_SIGN, CKM_SHA256_HMAC, CKM_SHA384_HMAC, CKM_SHA512_HMAC,
@@ -74,8 +74,7 @@ impl HmacAlgorithm {
     /// Get the length of the hash returned by this [`HmacAlgorithm`][].
     #[must_use]
     pub const fn hmac_len(self) -> usize {
-        let hash_alg = self.hash_alg();
-        hash::hash_alg_to_hash_len(&hash_alg)
+        self.hash_alg().size()
     }
 
     /// Import key material for use with HMAC.

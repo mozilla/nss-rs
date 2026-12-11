@@ -79,10 +79,10 @@ impl PublicKey {
     /// * [`Error::InvalidInput`][]: for non-HPKE key types.
     ///
     /// [0]: https://www.rfc-editor.org/rfc/rfc9180.html#section-7.1.1
-    /// [P256]: crate::ec::EcCurve::P256
-    /// [P384]: crate::ec::EcCurve::P384
-    /// [P521]: crate::ec::EcCurve::P521
-    /// [X25519]: crate::ec::EcCurve::X25519
+    /// [P256]: crate::ec::Curve::P256
+    /// [P384]: crate::ec::Curve::P384
+    /// [P521]: crate::ec::Curve::P521
+    /// [X25519]: crate::ec::Curve::X25519
     pub fn key_data(&self) -> Res<&[u8]> {
         let ptr = unsafe { self.ptr.as_ref() }.ok_or(Error::InvalidInput)?;
 

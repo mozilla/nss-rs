@@ -6,30 +6,29 @@
 
 use std::ptr;
 
-// use std::ptr::null;
-// use std::ptr::null_mut;
 use crate::{
-    PrivateKey, PublicKey, der,
-    err::{Error, IntoResult as _, secstatus_to_res},
+    PrivateKey, PublicKey, Res, der,
+    err::{Error, IntoResult as _, sec::SEC_ERROR_BAD_SIGNATURE, secstatus_to_res},
+    hash::HashAlgorithm,
     init,
     item::{SECItemBorrowed, SECItemMut, ScopedSECItem},
+    null_safe_slice,
     p11::{
-        CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CKA_SIGN, CKA_VALUE, CKD_NULL,
-        CKM_EC_EDWARDS_KEY_PAIR_GEN, CKM_EC_KEY_PAIR_GEN, CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
-        CKM_ECDH1_DERIVE, CKM_ECDSA, CKM_EDDSA, CKM_SHA512_HMAC, KU_ALL,
-        PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPair,
+        self, CK_FLAGS, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CKA_DERIVE, CKA_VALUE, CKD_NULL,
+        CKF_DERIVE, CKF_SIGN, CKF_VERIFY, CKM_EC_EDWARDS_KEY_PAIR_GEN, CKM_EC_KEY_PAIR_GEN,
+        CKM_EC_MONTGOMERY_KEY_PAIR_GEN, CKM_ECDH1_DERIVE, CKM_ECDSA, CKM_ECDSA_SHA256,
+        CKM_ECDSA_SHA384, CKM_ECDSA_SHA512, CKM_EDDSA, CKM_SHA512_HMAC, KU_ALL,
+        PK11_ATTR_INSENSITIVE, PK11_ATTR_PRIVATE, PK11_ATTR_PUBLIC, PK11_ATTR_SENSITIVE,
+        PK11_ATTR_SESSION, PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPairWithOpFlags,
         PK11_ImportDERPrivateKeyInfoAndReturnKey, PK11_ImportPublicKey, PK11_PubDeriveWithKDF,
         PK11_ReadRawAttribute, PK11ObjectType::PK11_TypePrivKey,
-        SECKEY_DecodeDERSubjectPublicKeyInfo, Slot,
+        SECKEY_DecodeDERSubjectPublicKeyInfo, SECOidTag, Slot,
     },
     ssl::PRBool,
 };
-//
-// Constants
-//
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum EcCurve {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Curve {
     P256,
     P384,
     P521,
@@ -37,138 +36,181 @@ pub enum EcCurve {
     Ed25519,
 }
 
-pub type EcdhPublicKey = PublicKey;
-pub type EcdhPrivateKey = PrivateKey;
+impl Curve {
+    #[must_use]
+    pub const fn can_sign(self) -> bool {
+        matches!(self, Self::P256 | Self::P384 | Self::P521 | Self::Ed25519)
+    }
+
+    #[must_use]
+    pub const fn can_ecdh(self) -> bool {
+        matches!(self, Self::P256 | Self::P384 | Self::P521 | Self::X25519)
+    }
+
+    /// Whether this is a NIST curve (P-256, P-384, and P-521).
+    #[must_use]
+    pub const fn is_nist_curve(self) -> bool {
+        matches!(self, Self::P256 | Self::P384 | Self::P521)
+    }
+
+    const fn to_mechanism(self) -> CK_MECHANISM_TYPE {
+        match self {
+            Self::P256 | Self::P384 | Self::P521 => CKM_EC_KEY_PAIR_GEN,
+            Self::Ed25519 => CKM_EC_EDWARDS_KEY_PAIR_GEN,
+            Self::X25519 => CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
+        }
+    }
+
+    fn get_oid(self) -> Res<Vec<u8>> {
+        let oid_tag = SECOidTag::Type::from(self);
+        let oid_data_ptr = unsafe { p11::SECOID_FindOIDByTag(oid_tag) }.into_result()?;
+        let oid_data = unsafe { &*oid_data_ptr };
+        let oid_bytes = unsafe { null_safe_slice(oid_data.oid.data, oid_data.oid.len) };
+        der::object_id(oid_bytes)
+    }
+}
+
+impl From<Curve> for SECOidTag::Type {
+    fn from(v: Curve) -> Self {
+        match v {
+            Curve::X25519 => SECOidTag::SEC_OID_X25519,
+            Curve::Ed25519 => SECOidTag::SEC_OID_ED25519,
+            Curve::P256 => SECOidTag::SEC_OID_ANSIX962_EC_PRIME256V1,
+            Curve::P384 => SECOidTag::SEC_OID_SECG_EC_SECP384R1,
+            Curve::P521 => SECOidTag::SEC_OID_SECG_EC_SECP521R1,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
-pub struct EcdhKeypair {
-    pub public: EcdhPublicKey,
-    pub private: EcdhPrivateKey,
+pub struct Keypair {
+    pub public: PublicKey,
+    pub private: PrivateKey,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Ecdh(EcCurve);
-
-impl Ecdh {
-    #[must_use]
-    pub const fn new(curve: EcCurve) -> Self {
-        Self(curve)
-    }
-
-    pub fn generate_keypair(curve: &EcCurve) -> Result<EcdhKeypair, Error> {
-        ecdh_keygen(curve)
-    }
-}
-
-// Object identifiers in DER tag-length-value form
-pub const OID_EC_PUBLIC_KEY_BYTES: &[u8] = &[
-    /* RFC 5480 (id-ecPublicKey) */
-    0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01,
-];
-
-/// OID per RFC 5480 (secp256r1)
-pub const OID_SECP256R1_BYTES: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
-
-/// OID per RFC 5480 (secp384r1)
-pub const OID_SECP384R1_BYTES: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x22];
-
-/// OID per RFC 5480 (secp521r1)
-pub const OID_SECP521R1_BYTES: &[u8] = &[0x2b, 0x81, 0x04, 0x00, 0x23];
-
-pub const OID_ED25519_BYTES: &[u8] = &[/* RFC 8410 (id-ed25519) */ 0x2b, 0x65, 0x70];
-pub const OID_RS256_BYTES: &[u8] = &[
-    /* RFC 4055 (sha256WithRSAEncryption) */
-    0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b,
-];
-
-pub const OID_X25519_BYTES: &[u8] = &[
-    /* https://tools.ietf.org/html/draft-josefsson-pkix-newcurves-01
-     * 1.3.6.1.4.1.11591.15.1 */
-    0x2b, 0x06, 0x01, 0x04, 0x01, 0xDA, 0x47, 0x0F, 0x01,
-];
-
-fn ec_curve_to_oid(alg: &EcCurve) -> Vec<u8> {
-    match alg {
-        EcCurve::X25519 => OID_X25519_BYTES.to_vec(),
-        EcCurve::Ed25519 => OID_ED25519_BYTES.to_vec(),
-        EcCurve::P256 => OID_SECP256R1_BYTES.to_vec(),
-        EcCurve::P384 => OID_SECP384R1_BYTES.to_vec(),
-        EcCurve::P521 => OID_SECP521R1_BYTES.to_vec(),
-    }
-}
-
-const fn ec_curve_to_ckm(alg: &EcCurve) -> CK_MECHANISM_TYPE {
-    match alg {
-        EcCurve::P256 | EcCurve::P384 | EcCurve::P521 => CKM_EC_KEY_PAIR_GEN,
-        EcCurve::Ed25519 => CKM_EC_EDWARDS_KEY_PAIR_GEN,
-        EcCurve::X25519 => CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
-    }
-}
-
-//
-// Curve functions
-//
-
-pub fn ecdh_keygen(curve: &EcCurve) -> Result<EcdhKeypair, Error> {
+fn ec_keygen(curve: Curve, flags: CK_FLAGS, sensitive: bool) -> Res<Keypair> {
     init()?;
 
     // Get the OID for the Curve
-    let curve_oid = ec_curve_to_oid(curve);
-    let oid_bytes = der::object_id(&curve_oid)?;
+    let oid_bytes = curve.get_oid()?;
     let oid = SECItemBorrowed::wrap(&oid_bytes);
 
-    // Get the Mechanism based on the Curve and its use
-    let ckm = ec_curve_to_ckm(curve);
+    let mech = curve.to_mechanism();
+    let attrs = PK11_ATTR_SESSION
+        | if sensitive {
+            PK11_ATTR_SENSITIVE | PK11_ATTR_PRIVATE
+        } else {
+            PK11_ATTR_INSENSITIVE | PK11_ATTR_PUBLIC
+        };
 
     // Get the PKCS11 slot
     let slot = Slot::internal()?;
 
     // Create a pointer for the public key
-    let mut pk_ptr = ptr::null_mut();
-
-    // https://github.com/mozilla/nss-gk-api/issues/1
-    unsafe {
-        let sk = PK11_GenerateKeyPair(
+    let mut public_ptr = ptr::null_mut();
+    let secret_ptr = unsafe {
+        PK11_GenerateKeyPairWithOpFlags(
             *slot,
-            ckm,
+            mech,
             oid.as_void_ptr(),
-            &raw mut pk_ptr,
-            PRBool::from(false),
-            PRBool::from(false),
+            &raw mut public_ptr,
+            attrs,
+            flags,
+            flags,
             ptr::null_mut(),
         )
-        .into_result()?;
+    };
+    assert_eq!(secret_ptr.is_null(), public_ptr.is_null());
 
-        let pk = EcdhPublicKey::from_ptr(pk_ptr)?;
-
-        let kp = EcdhKeypair {
-            public: pk,
-            private: sk,
-        };
-
-        Ok(kp)
-    }
+    Ok(Keypair {
+        public: PublicKey::from_ptr(public_ptr)?,
+        private: PrivateKey::from_ptr(secret_ptr)?,
+    })
 }
 
-pub fn export_ec_private_key_pkcs8(key: &PrivateKey) -> Result<Vec<u8>, Error> {
+/// Generate an ECDH key.
+///
+/// The secret key cannot be exported; see [`ecdh_keygen_extractable`].
+///
+/// (Since 0.17) This errors on an attempt to generate signing keys.
+pub fn ecdh_keygen(curve: Curve) -> Res<Keypair> {
+    if !curve.can_ecdh() {
+        // TODO: use bool::ok_or when MSRV hits 1.98
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_DERIVE), true)
+}
+
+/// Generate an ECDSA key.
+///
+/// The secret key cannot be exported; see [`ecdsa_keygen_extractable`].
+///
+/// This only works for NIST curves (see [`Curve::is_nist_curve`]).
+pub fn ecdsa_keygen(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || !curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), true)
+}
+
+/// Generate an EDDSA key.
+///
+/// The secret key cannot be exported; see [`eddsa_keygen_extractable`].
+///
+/// This only works for [`Curve::Ed25519`].
+pub fn eddsa_keygen(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), true)
+}
+
+/// Generate an extractable ECDH key.
+///
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
+pub fn ecdh_keygen_extractable(curve: Curve) -> Res<Keypair> {
+    if !curve.can_ecdh() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_DERIVE), false)
+}
+
+/// Generate an extractable ECDSA key.
+///
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
+pub fn ecdsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || !curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), false)
+}
+
+/// Generate an extractable EDDSA key.
+///
+/// The resulting secret key can be exported using [`export_pkcs8`] or [`export_raw`].
+pub fn eddsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
+    if !curve.can_sign() || curve.is_nist_curve() {
+        return Err(Error::UnsupportedCurve);
+    }
+    ec_keygen(curve, CK_FLAGS::from(CKF_SIGN | CKF_VERIFY), false)
+}
+
+pub fn export_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
     init()?;
-    unsafe {
-        let sk: ScopedSECItem =
-            PK11_ExportDERPrivateKeyInfo(**key, ptr::null_mut()).into_result()?;
-        Ok(sk.into_vec())
-    }
+    let sk: ScopedSECItem =
+        unsafe { PK11_ExportDERPrivateKeyInfo(**key, ptr::null_mut()) }.into_result()?;
+    Ok(sk.into_vec())
 }
 
-pub fn import_ec_public_key_from_spki(spki: &[u8]) -> Result<PublicKey, Error> {
+pub fn import_spki(spki: &[u8]) -> Res<PublicKey> {
     init()?;
     let spki_item = SECItemBorrowed::wrap(spki);
     let spki_item_ptr = spki_item.as_ptr();
     let slot = Slot::internal()?;
     unsafe {
         let spki = SECKEY_DecodeDERSubjectPublicKeyInfo(spki_item_ptr).into_result()?;
-        let pk: PublicKey =
-            crate::p11::SECKEY_ExtractPublicKey(spki.as_mut().ok_or(Error::InvalidInput)?)
-                .into_result()?;
+        let pk: PublicKey = p11::SECKEY_ExtractPublicKey(spki.as_mut().ok_or(Error::InvalidInput)?)
+            .into_result()?;
 
         let handle = PK11_ImportPublicKey(*slot, *pk, PRBool::from(false));
         if handle == CK_INVALID_HANDLE {
@@ -179,7 +221,7 @@ pub fn import_ec_public_key_from_spki(spki: &[u8]) -> Result<PublicKey, Error> {
     }
 }
 
-pub fn import_ec_private_key_pkcs8(pki: &[u8]) -> Result<PrivateKey, Error> {
+pub fn import_pkcs8(pki: &[u8]) -> Res<PrivateKey> {
     init()?;
 
     // Get the PKCS11 slot
@@ -189,8 +231,8 @@ pub fn import_ec_private_key_pkcs8(pki: &[u8]) -> Result<PrivateKey, Error> {
     // Create a pointer for the private key
     let mut pk_ptr = ptr::null_mut();
 
-    unsafe {
-        secstatus_to_res(PK11_ImportDERPrivateKeyInfoAndReturnKey(
+    secstatus_to_res(unsafe {
+        PK11_ImportDERPrivateKeyInfoAndReturnKey(
             *slot,
             der_pki.as_ptr().cast_mut(), // const_cast!
             ptr::null_mut(),
@@ -200,14 +242,13 @@ pub fn import_ec_private_key_pkcs8(pki: &[u8]) -> Result<PrivateKey, Error> {
             KU_ALL,
             &raw mut pk_ptr,
             ptr::null_mut(),
-        ))?;
+        )
+    })?;
 
-        let sk = EcdhPrivateKey::from_ptr(pk_ptr)?;
-        Ok(sk)
-    }
+    PrivateKey::from_ptr(pk_ptr)
 }
 
-pub fn export_ec_private_key_from_raw(key: &PrivateKey) -> Result<Vec<u8>, Error> {
+pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
     init()?;
     let mut key_item = SECItemMut::make_empty();
     secstatus_to_res(unsafe {
@@ -216,18 +257,23 @@ pub fn export_ec_private_key_from_raw(key: &PrivateKey) -> Result<Vec<u8>, Error
     Ok(key_item.as_slice().to_owned())
 }
 
-pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Result<Vec<u8>, Error> {
+pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
+    init()?;
+    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
+}
+
+pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
     init()?;
     let sym_key = unsafe {
         PK11_PubDeriveWithKDF(
-            sk.cast(),
-            pk.cast(),
+            **sk,
+            **pk,
             0,
             ptr::null_mut(),
             ptr::null_mut(),
             CKM_ECDH1_DERIVE,
-            CKM_SHA512_HMAC,
-            CKA_SIGN,
+            CKM_SHA512_HMAC, // not used
+            CKA_DERIVE,
             0,
             CKD_NULL,
             ptr::null_mut(),
@@ -240,76 +286,183 @@ pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Result<Vec<u8>, Error> {
     Ok(key.to_vec())
 }
 
-pub fn convert_to_public(sk: &PrivateKey) -> Result<PublicKey, Error> {
-    init()?;
-    unsafe {
-        let pk = crate::p11::SECKEY_ConvertToPublicKey(**sk).into_result()?;
-        Ok(pk)
-    }
-}
-
-pub fn sign(
-    private_key: &PrivateKey,
+fn sign_internal(
+    secret_key: &PrivateKey,
     data: &[u8],
     mechanism: CK_MECHANISM_TYPE,
-) -> Result<Vec<u8>, Error> {
+) -> Res<Vec<u8>> {
     init()?;
-    let mut data_signature = vec![0u8; 0x40];
 
+    // The buffer has to be exactly the right size: Ed25519 rejects anything else.
+    let expected_len = usize::try_from(unsafe { p11::PK11_SignatureLen(**secret_key) })
+        .map_err(|_| Error::InvalidInput)?;
+    if expected_len == 0 {
+        return Err(Error::InvalidInput);
+    }
+    let mut sigbuf = vec![0u8; expected_len];
     let data_to_sign = SECItemBorrowed::wrap(data);
-    let mut signature = SECItemBorrowed::wrap_mut(&mut data_signature);
-    unsafe {
-        secstatus_to_res(crate::p11::PK11_SignWithMechanism(
-            private_key.as_mut().ok_or(Error::InvalidInput)?,
+    let mut signature = SECItemBorrowed::wrap_mut(&mut sigbuf);
+
+    secstatus_to_res(unsafe {
+        p11::PK11_SignWithMechanism(
+            **secret_key,
             mechanism,
             ptr::null_mut(),
             signature.as_mut_ptr(),
             data_to_sign.as_ptr(),
-        ))?;
+        )
+    })?;
 
-        Ok(data_signature)
+    let actual_len = signature.len();
+    debug_assert_eq!(actual_len, expected_len);
+    sigbuf.truncate(actual_len);
+    Ok(sigbuf)
+}
+
+/// Pick an ECDSA mechanism, using the optionally-specified hash algorithm.
+const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
+    match hash {
+        HashAlgorithm::SHA2_256 => CKM_ECDSA_SHA256,
+        HashAlgorithm::SHA2_384 => CKM_ECDSA_SHA384,
+        HashAlgorithm::SHA2_512 => CKM_ECDSA_SHA512,
     }
 }
 
-pub fn sign_ecdsa(private_key: &PrivateKey, data: &[u8]) -> Result<Vec<u8>, Error> {
-    sign(private_key, data, CKM_ECDSA)
+/// Generate an ECDSA signature.
+///
+/// This signs a hash over the input with the chosen hash,
+/// then generates a signature.
+pub fn sign_ecdsa(secret_key: &PrivateKey, hash: HashAlgorithm, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, ecdsa_mech(hash))
 }
 
-pub fn sign_eddsa(private_key: &PrivateKey, data: &[u8]) -> Result<Vec<u8>, Error> {
-    sign(private_key, data, CKM_EDDSA)
+/// Generate an ECDSA signature without hashing.
+///
+/// In many cases, you will be looking for [`sign_ecdsa`] instead.
+pub fn sign_ecdsa_raw(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, CKM_ECDSA)
 }
 
-pub fn verify(
+/// Generate an EDDSA signature.
+pub fn sign_eddsa(secret_key: &PrivateKey, data: &[u8]) -> Res<Vec<u8>> {
+    sign_internal(secret_key, data, CKM_EDDSA)
+}
+
+fn verify_internal(
     public_key: &PublicKey,
     data: &[u8],
     signature: &[u8],
     mechanism: CK_MECHANISM_TYPE,
-) -> Result<bool, Error> {
+) -> Res<bool> {
     init()?;
-    unsafe {
-        let data_to_sign = SECItemBorrowed::wrap(data);
-        let signature = SECItemBorrowed::wrap(signature);
+    let data_to_sign = SECItemBorrowed::wrap(data);
+    let signature = SECItemBorrowed::wrap(signature);
 
-        let rv = crate::p11::PK11_VerifyWithMechanism(
-            public_key.as_mut().ok_or(Error::InvalidInput)?,
+    let res = secstatus_to_res(unsafe {
+        p11::PK11_VerifyWithMechanism(
+            **public_key,
             mechanism,
             ptr::null_mut(),
             signature.as_ptr(),
             data_to_sign.as_ptr(),
             ptr::null_mut(),
-        );
+        )
+    });
 
-        match rv {
-            0 => Ok(true),
-            _ => Ok(false),
-        }
+    // Catch a BAD_SIGNATURE error and convert to Ok(false).
+    match res {
+        Ok(()) => Ok(true),
+        Err(Error::Nss { code, .. }) if code == SEC_ERROR_BAD_SIGNATURE => Ok(false),
+        Err(e) => Err(e),
     }
 }
 
-pub fn verify_ecdsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Result<bool, Error> {
-    verify(public_key, data, signature, CKM_ECDSA)
+/// Validate an ECDSA signature.
+///
+/// (Since 0.17) This returns `Ok(false)` when the signature was bad.
+/// Other errors are reported as `Err`.
+pub fn verify_ecdsa(
+    public_key: &PublicKey,
+    hash: HashAlgorithm,
+    data: &[u8],
+    signature: &[u8],
+) -> Res<bool> {
+    verify_internal(public_key, data, signature, ecdsa_mech(hash))
 }
 
-pub fn verify_eddsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Result<bool, Error> {
-    verify(public_key, data, signature, CKM_EDDSA)
+/// Validate an ECDSA digest signature.
+///
+/// See [`sign_ecdsa_raw`] for more.
+pub fn verify_ecdsa_raw(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
+    verify_internal(public_key, data, signature, CKM_ECDSA)
+}
+
+pub fn verify_eddsa(public_key: &PublicKey, data: &[u8], signature: &[u8]) -> Res<bool> {
+    verify_internal(public_key, data, signature, CKM_EDDSA)
+}
+
+// Deprecated aliases for items used before 0.17.0.
+
+#[deprecated(since = "0.17.0", note = "use Curve")]
+pub type EcCurve = Curve;
+
+#[deprecated(since = "0.17.0", note = "use Keypair")]
+pub type EcdhKeypair = Keypair;
+
+#[deprecated(since = "0.17.0", note = "use PublicKey")]
+pub type EcdhPublicKey = PublicKey;
+
+#[deprecated(since = "0.17.0", note = "use PrivateKey")]
+pub type EcdhPrivateKey = PrivateKey;
+
+#[deprecated(since = "0.17.0", note = "use export_pkcs8")]
+pub fn export_ec_private_key_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
+    export_pkcs8(key)
+}
+
+#[deprecated(since = "0.17.0", note = "use import_spki")]
+pub fn import_ec_public_key_from_spki(spki: &[u8]) -> Res<PublicKey> {
+    import_spki(spki)
+}
+
+#[deprecated(since = "0.17.0", note = "use import_pkcs8")]
+pub fn import_ec_private_key_pkcs8(pki: &[u8]) -> Res<PrivateKey> {
+    import_pkcs8(pki)
+}
+
+#[deprecated(since = "0.17.0", note = "use export_raw")]
+pub fn export_ec_private_key_from_raw(key: &PrivateKey) -> Res<Vec<u8>> {
+    export_raw(key)
+}
+
+#[deprecated(since = "0.17.0", note = "use ecdh_keygen_extractable")]
+#[expect(dead_code, reason = "maximum compatibility")]
+pub struct Ecdh(Curve);
+
+#[expect(deprecated, reason = "need an implementation for this")]
+impl Ecdh {
+    #[must_use]
+    pub const fn new(curve: Curve) -> Self {
+        Self(curve)
+    }
+
+    #[expect(clippy::trivially_copy_pass_by_ref, reason = "maximum compatibility")]
+    pub fn generate_keypair(curve: &Curve) -> Res<Keypair> {
+        ecdh_keygen_extractable(*curve)
+    }
+}
+
+#[deprecated(since = "0.17.0", note = "use sign_ecdsa_raw or sign_eddsa")]
+pub fn sign(private_key: &PrivateKey, data: &[u8], mechanism: CK_MECHANISM_TYPE) -> Res<Vec<u8>> {
+    sign_internal(private_key, data, mechanism)
+}
+
+#[deprecated(since = "0.17.0", note = "use verify_ecdsa_raw or verify_eddsa")]
+pub fn verify(
+    public_key: &PublicKey,
+    data: &[u8],
+    signature: &[u8],
+    mechanism: CK_MECHANISM_TYPE,
+) -> Res<bool> {
+    verify_internal(public_key, data, signature, mechanism)
 }
