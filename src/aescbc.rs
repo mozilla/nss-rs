@@ -1,3 +1,9 @@
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// http://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
 use std::{os::raw::c_uint, ptr::null_mut};
 
 use crate::{
@@ -12,8 +18,8 @@ use crate::{
 /// Unpadded AES-CBC encryption.
 ///
 /// Inputs need to be an exact multiple of the AES block size (16 bytes).
-/// Supports AES-128-CBC and AES-256-CBC, based on the key size
-/// (16 or 32 respectively).
+/// Supports AES-128-CBC, AES-192-CBC, and AES-256-CBC, based on the key size
+/// (16, 24, or 32 bytes respectively).
 pub struct Unpadded(SymKey);
 
 impl Unpadded {
@@ -55,10 +61,10 @@ impl Unpadded {
         Ok((SECItemBorrowed::wrap(iv), in_len))
     }
 
-    /// AES-256-CBC encryption for input that is a multiple of the AES block size (16 bytes).
+    /// AES-CBC encryption for input that is a multiple of the AES block size (16 bytes).
     ///
     /// Uses the zero IV if `iv` is None.
-    /// It is only safe to omit rely on the default IV if every encryption uses a distinct key.
+    /// It is only safe to rely on the default IV if every encryption uses a distinct key.
     pub fn encrypt(&self, iv: Option<&[u8]>, data: &[u8]) -> Res<Vec<u8>> {
         let (params, in_len) = Self::sanitize(iv, data.len())?;
         let mut out_len: c_uint = 0;
@@ -82,7 +88,7 @@ impl Unpadded {
         Ok(out)
     }
 
-    /// AES-256-CBC encryption for input that is a multiple of the AES block size (16 bytes).
+    /// AES-CBC decryption for input that is a multiple of the AES block size (16 bytes).
     ///
     /// Uses the zero IV if `iv` is None; see [`Self::encrypt`].
     pub fn decrypt(&self, iv: Option<&[u8]>, data: &[u8]) -> Res<Vec<u8>> {
@@ -182,6 +188,22 @@ mod test {
         // An explicit zero IV is the same as the default.
         assert_eq!(cbc.encrypt(ZERO_IV, PLAINTEXT).unwrap(), no_iv);
         assert_eq!(cbc.decrypt(ZERO_IV, &no_iv).unwrap(), PLAINTEXT);
+    }
+
+    /// Round-trip with AES-128, AES-192, and AES-256 keys.
+    #[test]
+    fn key_sizes() {
+        const IV: &[u8] = &[0x17; Unpadded::BLOCK_SIZE];
+        const PLAINTEXT: &[u8] = &[0xa5; Unpadded::BLOCK_SIZE * 2];
+
+        fixture_init();
+        for key_len in [16, 24, 32] {
+            let cbc = Unpadded::import_key(&KEY[..key_len]).unwrap();
+            let ct = cbc.encrypt(Some(IV), PLAINTEXT).unwrap();
+            assert_eq!(ct.len(), PLAINTEXT.len());
+            assert_ne!(ct, PLAINTEXT);
+            assert_eq!(cbc.decrypt(Some(IV), &ct).unwrap(), PLAINTEXT);
+        }
     }
 
     /// NIST SP 800-38A, F.2.5 CBC-AES256.Encrypt (and F.2.6 Decrypt).
