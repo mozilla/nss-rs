@@ -18,13 +18,15 @@ pub use recprot::AEAD_NULL_TAG;
 pub use recprot::RecordProtection;
 
 use crate::{
-    Cipher, SECItemBorrowed, SymKey,
+    Cipher, SymKey,
     constants::{TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256},
     err::{Error, Res, sec::SEC_ERROR_BAD_DATA},
+    item::SECItemBorrowed,
     p11::{
-        self, CK_ATTRIBUTE_TYPE, CK_MECHANISM_TYPE, CKA_DECRYPT, CKA_ENCRYPT, CKA_NSS_MESSAGE,
-        CKG_GENERATE_COUNTER_XOR, CKG_NO_GENERATE, CKM_AES_GCM, CKM_CHACHA20_POLY1305, Context,
-        PK11_AEADOp, PK11_CreateContextBySymKey,
+        self, CK_ATTRIBUTE_TYPE, CK_MECHANISM_TYPE, CKA_DECRYPT, CKA_ENCRYPT, CKA_FLAGS_ONLY,
+        CKA_NSS_MESSAGE, CKF_DECRYPT, CKF_ENCRYPT, CKG_GENERATE_COUNTER_XOR, CKG_NO_GENERATE,
+        CKM_AES_GCM, CKM_CHACHA20_POLY1305, Context, PK11_AEADOp, PK11_CreateContextBySymKey,
+        PK11_ImportSymKeyWithFlags, PK11Origin::PK11_OriginUnwrap, PRBool,
     },
     secstatus_to_res,
 };
@@ -166,16 +168,18 @@ fn xor_nonce(base: &[u8; NONCE_LEN], count: SequenceNumber) -> [u8; NONCE_LEN] {
 /// All of the AEAD functions here have a tag of this length, so use a fixed offset.
 const TAG_LEN: usize = 16;
 
-/// Split `data` into `(ct_len, tag)`, returning `SEC_ERROR_BAD_DATA` if it is
-/// too short to contain a tag.
-fn split_tag(data: &[u8]) -> Res<(usize, [u8; TAG_LEN])> {
-    let ct_len = data
-        .len()
-        .checked_sub(TAG_LEN)
-        .ok_or_else(|| Error::from(SEC_ERROR_BAD_DATA))?;
-    let mut tag = [0u8; TAG_LEN];
-    tag.copy_from_slice(&data[ct_len..]);
-    Ok((ct_len, tag))
+/// Split `data` into `(ciphertext, tag)`, returning `SEC_ERROR_BAD_DATA` if it
+/// is too short to contain a tag.
+fn split_tag(data: &[u8]) -> Res<(&[u8], &[u8; TAG_LEN])> {
+    data.split_last_chunk()
+        .ok_or_else(|| Error::from(SEC_ERROR_BAD_DATA))
+}
+
+/// Mutable counterpart of [`split_tag`], for in-place decryption.
+#[cfg(not(feature = "disable-encryption"))]
+fn split_tag_mut(data: &mut [u8]) -> Res<(&mut [u8], &mut [u8; TAG_LEN])> {
+    data.split_last_chunk_mut()
+        .ok_or_else(|| Error::from(SEC_ERROR_BAD_DATA))
 }
 
 pub type SequenceNumber = u64;
@@ -196,12 +200,15 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub(crate) const fn operation(self) -> CK_ATTRIBUTE_TYPE {
+        match self {
+            Self::Encrypt => CKA_ENCRYPT,
+            Self::Decrypt => CKA_DECRYPT,
+        }
+    }
+
     const fn p11mode(self) -> CK_ATTRIBUTE_TYPE {
-        CKA_NSS_MESSAGE
-            | match self {
-                Self::Encrypt => CKA_ENCRYPT,
-                Self::Decrypt => CKA_DECRYPT,
-            }
+        CKA_NSS_MESSAGE | self.operation()
     }
 }
 
@@ -250,18 +257,18 @@ pub struct Aead {
 
 impl Aead {
     pub fn import_key(algorithm: AeadAlgorithms, key: &[u8]) -> Result<SymKey, Error> {
-        let slot = p11::Slot::internal().map_err(|_| Error::Internal)?;
+        let slot = p11::Slot::internal()?;
 
-        let key_item = SECItemBorrowed::wrap(key)?;
-        let key_item_ptr = std::ptr::from_ref(key_item.as_ref()).cast_mut();
-
+        let key_item = SECItemBorrowed::wrap(key);
         let ptr = unsafe {
-            p11::PK11_ImportSymKey(
+            PK11_ImportSymKeyWithFlags(
                 *slot,
                 algorithm.p11_mech(),
-                p11::PK11Origin::PK11_OriginUnwrap,
-                CKA_ENCRYPT | CKA_DECRYPT,
-                key_item_ptr,
+                PK11_OriginUnwrap,
+                CKA_FLAGS_ONLY,
+                key_item.as_ptr().cast_mut(), // const_cast!
+                CKF_ENCRYPT | CKF_DECRYPT,
+                PRBool::from(false),
                 null_mut(),
             )
         };
@@ -281,7 +288,7 @@ impl Aead {
                 algorithm.p11_mech(),
                 mode.p11mode(),
                 **key,
-                SECItemBorrowed::wrap(&nonce_base[..])?.as_ref(),
+                SECItemBorrowed::wrap(&nonce_base[..]).as_ptr(),
             )
         };
         Ok(Self {

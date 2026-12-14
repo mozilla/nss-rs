@@ -7,23 +7,23 @@
 #![allow(non_camel_case_types, reason = "C enum naming")]
 
 use std::{
-    marker::PhantomData,
     os::raw::{c_char, c_int, c_uint},
     ptr::null_mut,
 };
 
 use crate::{
-    Error, SECItem, SECItemBorrowed, SECItemType,
+    Error,
     constants::{
         Cipher, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256,
         TLS_VERSION_1_3, Version,
     },
     err::Res,
+    item::{ParamItem, SECItemBorrowed},
     p11::{
-        self, CK_BBOOL, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CK_ULONG, CKA_DERIVE, CKA_SIGN,
-        CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA, CKM_HKDF_DERIVE, CKM_HKDF_KEY_GEN,
-        CKM_SHA256, CKM_SHA384, CKM_SHA512, PK11_ImportDataKey, PK11Origin, PK11SymKey, Slot,
-        SymKey, random,
+        self, CK_ATTRIBUTE_TYPE, CK_BBOOL, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CK_ULONG,
+        CKA_DERIVE, CKA_SIGN, CKF_HKDF_SALT_DATA, CKF_HKDF_SALT_NULL, CKM_HKDF_DATA,
+        CKM_HKDF_DERIVE, CKM_HKDF_KEY_GEN, CKM_SHA256, CKM_SHA384, CKM_SHA512, PK11_ImportDataKey,
+        PK11Origin, PK11SymKey, Slot, SymKey, random,
     },
 };
 
@@ -54,6 +54,29 @@ pub enum HkdfAlgorithm {
     HKDF_SHA2_512,
 }
 
+impl HkdfAlgorithm {
+    pub(crate) const fn hash_len(self) -> usize {
+        match self {
+            Self::HKDF_SHA2_256 => 32,
+            Self::HKDF_SHA2_384 => 48,
+            Self::HKDF_SHA2_512 => 64,
+        }
+    }
+}
+
+const MAX_HASH_LEN: usize = HkdfAlgorithm::HKDF_SHA2_512.hash_len();
+
+impl TryFrom<Cipher> for HkdfAlgorithm {
+    type Error = Error;
+    fn try_from(cipher: Cipher) -> Res<Self> {
+        match cipher {
+            TLS_AES_128_GCM_SHA256 | TLS_CHACHA20_POLY1305_SHA256 => Ok(Self::HKDF_SHA2_256),
+            TLS_AES_256_GCM_SHA384 => Ok(Self::HKDF_SHA2_384),
+            _ => Err(Error::UnsupportedCipher),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum KeyMechanism {
     Hkdf,
@@ -72,41 +95,17 @@ impl KeyMechanism {
         }
     }
 }
-#[derive(Clone, Copy, Debug)]
 
-pub(crate) struct ParamItem<'a, T> {
-    item: SECItem,
-    marker: PhantomData<&'a T>,
-}
-
-impl<'a, T: Sized + 'a> ParamItem<'a, T> {
-    fn new(v: &'a mut T) -> Res<Self> {
-        let item = SECItem {
-            type_: SECItemType::siBuffer,
-            data: std::ptr::from_mut::<T>(v).cast::<u8>(),
-            len: c_uint::try_from(size_of::<T>())?,
-        };
-        Ok(Self {
-            item,
-            marker: PhantomData,
-        })
-    }
-
-    pub const fn ptr(&mut self) -> *mut SECItem {
-        &raw mut self.item
-    }
-}
-
-const MAX_KEY_SIZE: usize = 48;
-const fn key_size(version: Version, cipher: Cipher) -> Res<usize> {
+pub(crate) fn tls13_kdf(version: Version, cipher: Cipher) -> Res<HkdfAlgorithm> {
     if version != TLS_VERSION_1_3 {
         return Err(Error::UnsupportedVersion);
     }
-    let size = match cipher {
-        TLS_AES_128_GCM_SHA256 | TLS_CHACHA20_POLY1305_SHA256 => 32,
-        TLS_AES_256_GCM_SHA384 => 48,
-        _ => return Err(Error::UnsupportedCipher),
-    };
+    HkdfAlgorithm::try_from(cipher)
+}
+
+const MAX_KEY_SIZE: usize = HkdfAlgorithm::HKDF_SHA2_384.hash_len();
+fn key_size(version: Version, cipher: Cipher) -> Res<usize> {
+    let size = tls13_kdf(version, cipher)?.hash_len();
     debug_assert!(size <= MAX_KEY_SIZE);
     Ok(size)
 }
@@ -141,7 +140,7 @@ pub fn import_key(version: Version, buf: &[u8]) -> Res<SymKey> {
             CKM_HKDF_DERIVE,
             PK11Origin::PK11_OriginUnwrap,
             CKA_DERIVE,
-            SECItemBorrowed::wrap(buf)?.as_mut(),
+            SECItemBorrowed::wrap(buf).as_ptr().cast_mut(), // const_cast!
             null_mut(),
         )
     };
@@ -212,8 +211,7 @@ impl Hkdf {
         crate::init()?;
 
         let slot = Slot::internal()?;
-        let ikm_item = SECItemBorrowed::wrap(ikm)?;
-        let ikm_item_ptr = std::ptr::from_ref(ikm_item.as_ref()).cast_mut();
+        let ikm_item = SECItemBorrowed::wrap(ikm);
 
         let ptr = unsafe {
             p11::PK11_ImportSymKey(
@@ -221,11 +219,15 @@ impl Hkdf {
                 CKM_HKDF_KEY_GEN,
                 PK11Origin::PK11_OriginUnwrap,
                 CKA_SIGN,
-                ikm_item_ptr,
+                ikm_item.as_ptr().cast_mut(), // const_cast!
                 null_mut(),
             )
         };
         SymKey::from_ptr(ptr)
+    }
+
+    pub(crate) fn generate_secret(&self) -> Res<SymKey> {
+        self.import_secret(&random::<MAX_HASH_LEN>()[..self.kdf.hash_len()])
     }
 
     const fn mech(&self) -> CK_MECHANISM_TYPE {
@@ -244,7 +246,7 @@ impl Hkdf {
         } else {
             CKF_HKDF_SALT_DATA
         };
-        let mut params = p11::CK_HKDF_PARAMS {
+        let params = p11::CK_HKDF_PARAMS {
             bExtract: CK_BBOOL::from(true),
             bExpand: CK_BBOOL::from(false),
             prfHashMechanism: self.mech(),
@@ -255,12 +257,12 @@ impl Hkdf {
             pInfo: null_mut(),
             ulInfoLen: 0,
         };
-        let mut params_item = ParamItem::new(&mut params)?;
+        let params_item = ParamItem::wrap(&params);
         let prk = unsafe {
             p11::PK11_Derive(
                 **ikm,
                 CKM_HKDF_DERIVE,
-                params_item.ptr(),
+                params_item.as_ptr().cast_mut(), // const_cast!
                 CKM_HKDF_DERIVE,
                 CKA_DERIVE,
                 0,
@@ -286,18 +288,31 @@ impl Hkdf {
     }
 
     pub fn expand_key(&self, prk: &SymKey, info: &[u8], key_mech: KeyMechanism) -> Res<SymKey> {
+        self.expand_key_with_mech(prk, info, key_mech.mech(), CKA_DERIVE, key_mech.len())
+    }
+
+    /// HKDF-Expand directly into a key for the given PKCS#11 mechanism and operation,
+    /// so that the output never leaves the token.
+    pub(crate) fn expand_key_with_mech(
+        &self,
+        prk: &SymKey,
+        info: &[u8],
+        mech: CK_MECHANISM_TYPE,
+        operation: CK_ATTRIBUTE_TYPE,
+        len: usize,
+    ) -> Res<SymKey> {
         crate::init()?;
 
-        let mut params = self.expand_params(info)?;
-        let mut params_item = ParamItem::new(&mut params)?;
+        let params = self.expand_params(info)?;
+        let params_item = ParamItem::wrap(&params);
         let okm = unsafe {
             p11::PK11_Derive(
                 **prk,
                 CKM_HKDF_DERIVE,
-                params_item.ptr(),
-                key_mech.mech(),
-                CKA_DERIVE,
-                c_int::try_from(key_mech.len())?,
+                params_item.as_ptr().cast_mut(), // const_cast!
+                mech,
+                operation,
+                c_int::try_from(len)?,
             )
         };
         SymKey::from_ptr(okm)
@@ -306,13 +321,13 @@ impl Hkdf {
     pub fn expand_data(&self, prk: &SymKey, info: &[u8], len: usize) -> Res<Vec<u8>> {
         crate::init()?;
 
-        let mut params = self.expand_params(info)?;
-        let mut params_item = ParamItem::new(&mut params)?;
+        let params = self.expand_params(info)?;
+        let params_item = ParamItem::wrap(&params);
         let ptr = unsafe {
             p11::PK11_Derive(
                 **prk,
                 CKM_HKDF_DATA,
-                params_item.ptr(),
+                params_item.as_ptr().cast_mut(), // const_cast!
                 CKM_HKDF_DERIVE,
                 CKA_DERIVE,
                 c_int::try_from(len)?,

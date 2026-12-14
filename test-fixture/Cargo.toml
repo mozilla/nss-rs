@@ -11,6 +11,11 @@ publish = false
 [package.metadata.cargo-machete]
 ignored = ["log"]
 
+[features]
+default = []
+bench = ["nss-rs/bench"]
+disable-random = []
+
 [lib]
 # See https://github.com/bheisler/criterion.rs/blob/master/book/src/faq.md#cargo-bench-gives-unrecognized-option-errors-for-valid-command-line-options
 bench = false
@@ -18,11 +23,6 @@ bench = false
 [dependencies]
 log = { workspace = true }
 nss-rs = { workspace = true }
-
-[features]
-default = []
-bench = ["nss-rs/bench"]
-disable-random = []
 
 [lints]
 workspace = true
