@@ -49,7 +49,7 @@ experimental_api! {
     );
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HkdfAlgorithm {
     HKDF_SHA2_256,
     HKDF_SHA2_384,

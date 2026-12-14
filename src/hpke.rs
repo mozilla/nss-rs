@@ -221,9 +221,12 @@ impl KdfAlgorithm {
     #[must_use]
     pub const fn n_h(self) -> usize {
         match self {
-            Self::HkdfSha256 | Self::Shake128 | Self::TurboShake128 => 32,
-            Self::HkdfSha384 => 48,
-            Self::HkdfSha512 | Self::Shake256 | Self::TurboShake256 => 64,
+            Self::HkdfSha256 => p11::SHA256_LENGTH as usize,
+            Self::HkdfSha384 => p11::SHA384_LENGTH as usize,
+            Self::HkdfSha512 => p11::SHA512_LENGTH as usize,
+            // These aren't supported by NSS; the values come from RFC 9180.
+            Self::Shake128 | Self::TurboShake128 => 32,
+            Self::Shake256 | Self::TurboShake256 => 64,
         }
     }
 }
@@ -246,9 +249,9 @@ impl TryFrom<KdfAlgorithm> for crate::hkdf::HkdfAlgorithm {
 impl From<AeadAlgorithms> for p11::HpkeAeadId::Type {
     fn from(v: AeadAlgorithms) -> Self {
         match v {
-            AeadAlgorithms::Aes128Gcm => 1,
-            AeadAlgorithms::Aes256Gcm => 2,
-            AeadAlgorithms::ChaCha20Poly1305 => 3,
+            AeadAlgorithms::Aes128Gcm => p11::HpkeAeadId::HpkeAeadAes128Gcm,
+            AeadAlgorithms::Aes256Gcm => p11::HpkeAeadId::HpkeAeadAes256Gcm,
+            AeadAlgorithms::ChaCha20Poly1305 => p11::HpkeAeadId::HpkeAeadChaCha20Poly1305,
         }
     }
 }
@@ -563,7 +566,9 @@ mod test {
         let cfg = Config::default();
         let kp_r = cfg.kem().generate_key_pair().unwrap();
         let hpke_s = HpkeS::new(cfg, &kp_r.public, INFO).unwrap();
-        let _hpke_r = HpkeR::new(cfg, &kp_r, hpke_s.enc().unwrap(), INFO).unwrap();
+        let hpke_r = HpkeR::new(cfg, &kp_r, hpke_s.enc().unwrap(), INFO).unwrap();
+        assert_eq!(hpke_s.config(), cfg);
+        assert_eq!(hpke_r.config(), cfg);
     }
 
     fn seal_open(aead: AeadAlgorithms) {
@@ -757,6 +762,178 @@ mod test {
         let keys = KemAlgorithm::X25519Sha256.generate_key_pair().unwrap();
         let res = HpkeR::new(Config::default(), &keys, &[1], INFO);
         assert!(matches!(res, Err(Error::InvalidInput)));
+    }
+
+    /// A key pair where the public and private halves belong to different keys.
+    fn mismatched_keypair(kem: KemAlgorithm) -> Keypair {
+        Keypair {
+            public: kem.generate_key_pair().unwrap().public,
+            private: kem.generate_key_pair().unwrap().private,
+        }
+    }
+
+    /// NSS doesn't check that the halves of a key pair match during setup,
+    /// so `HpkeR::new` succeeds, but the resulting context can't open anything.
+    #[test]
+    fn recv_mismatched_keypair() {
+        fixture_init();
+        let cfg = Config::default();
+        let kp_r = cfg.kem().generate_key_pair().unwrap();
+        let mut hpke_s = HpkeS::new(cfg, &kp_r.public, INFO).unwrap();
+        let enc = hpke_s.enc().unwrap().to_vec();
+        let ct = hpke_s.seal(AAD, PT).unwrap();
+
+        let bad = mismatched_keypair(cfg.kem());
+        if let Ok(mut hpke_r) = HpkeR::new(cfg, &bad, &enc, INFO) {
+            assert!(hpke_r.open(AAD, &ct).is_err());
+        }
+    }
+
+    /// As above, a mismatched ephemeral key pair produces an `enc` that
+    /// doesn't correspond to the key used for the DH, so the receiver can't open.
+    #[test]
+    fn send_mismatched_keypair() {
+        fixture_init();
+        let cfg = Config::default();
+        let kp_r = cfg.kem().generate_key_pair().unwrap();
+        let bad = mismatched_keypair(cfg.kem());
+        if let Ok(mut hpke_s) = HpkeS::with_keypair(cfg, &kp_r.public, &bad, INFO) {
+            let enc = hpke_s.enc().unwrap().to_vec();
+            let ct = hpke_s.seal(AAD, PT).unwrap();
+            let mut hpke_r = HpkeR::new(cfg, &kp_r, &enc, INFO).unwrap();
+            assert!(hpke_r.open(AAD, &ct).is_err());
+        }
+    }
+
+    #[test]
+    fn open_damaged_ciphertext() {
+        fixture_init();
+        let cfg = Config::default();
+        let kp_r = cfg.kem().generate_key_pair().unwrap();
+        let mut hpke_s = HpkeS::new(cfg, &kp_r.public, INFO).unwrap();
+        let enc = hpke_s.enc().unwrap().to_vec();
+        let ct = hpke_s.seal(AAD, PT).unwrap();
+
+        // Flip a bit in the body and in the tag, and try truncation.
+        for i in [0, ct.len() - 1] {
+            let mut damaged = ct.clone();
+            damaged[i] ^= 1;
+            let mut hpke_r = HpkeR::new(cfg, &kp_r, &enc, INFO).unwrap();
+            assert!(hpke_r.open(AAD, &damaged).is_err());
+        }
+        let mut hpke_r = HpkeR::new(cfg, &kp_r, &enc, INFO).unwrap();
+        assert!(hpke_r.open(AAD, &ct[..ct.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn config_accessors() {
+        let cfg = Config::new(
+            KemAlgorithm::P384Sha384,
+            KdfAlgorithm::HkdfSha512,
+            AeadAlgorithms::ChaCha20Poly1305,
+        );
+        assert_eq!(cfg.kem(), KemAlgorithm::P384Sha384);
+        assert_eq!(cfg.kdf(), KdfAlgorithm::HkdfSha512);
+        assert_eq!(cfg.aead(), AeadAlgorithms::ChaCha20Poly1305);
+    }
+
+    #[test]
+    fn kdf_mappings() {
+        use crate::hkdf::HkdfAlgorithm;
+
+        for (kdf, n_h) in [
+            (KdfAlgorithm::HkdfSha256, 32),
+            (KdfAlgorithm::HkdfSha384, 48),
+            (KdfAlgorithm::HkdfSha512, 64),
+            (KdfAlgorithm::Shake128, 32),
+            (KdfAlgorithm::Shake256, 64),
+            (KdfAlgorithm::TurboShake128, 32),
+            (KdfAlgorithm::TurboShake256, 64),
+        ] {
+            assert_eq!(kdf.n_h(), n_h, "{kdf:?}");
+        }
+
+        for (kdf, hkdf) in [
+            (KdfAlgorithm::HkdfSha256, HkdfAlgorithm::HKDF_SHA2_256),
+            (KdfAlgorithm::HkdfSha384, HkdfAlgorithm::HKDF_SHA2_384),
+            (KdfAlgorithm::HkdfSha512, HkdfAlgorithm::HKDF_SHA2_512),
+        ] {
+            assert_eq!(HkdfAlgorithm::try_from(kdf).unwrap(), hkdf);
+        }
+        for kdf in [
+            KdfAlgorithm::Shake128,
+            KdfAlgorithm::Shake256,
+            KdfAlgorithm::TurboShake128,
+            KdfAlgorithm::TurboShake256,
+        ] {
+            assert_eq!(
+                HkdfAlgorithm::try_from(kdf).unwrap_err(),
+                Error::UnsupportedHash
+            );
+        }
+    }
+
+    /// Check conversion to and from the RFC 9180 identifiers.
+    #[test]
+    fn kem_identifiers() {
+        for (kem, id) in [
+            (KemAlgorithm::P256Sha256, 0x10),
+            (KemAlgorithm::P384Sha384, 0x11),
+            (KemAlgorithm::P521Sha512, 0x12),
+            (KemAlgorithm::X25519Sha256, 0x20),
+            (KemAlgorithm::X448Sha512, 0x21),
+        ] {
+            assert_eq!(u16::from(kem), id, "{kem:?}");
+            assert_eq!(KemAlgorithm::try_from(id).unwrap(), kem);
+        }
+
+        for unknown in [0x00, 0x13, 0x22, 0xff] {
+            assert_eq!(
+                KemAlgorithm::try_from(unknown).unwrap_err(),
+                Error::UnknownIdentifier
+            );
+        }
+    }
+
+    /// Check conversion to and from the RFC 9180 identifiers.
+    #[test]
+    fn kdf_identifiers() {
+        for (kdf, id) in [
+            (KdfAlgorithm::HkdfSha256, 0x01),
+            (KdfAlgorithm::HkdfSha384, 0x02),
+            (KdfAlgorithm::HkdfSha512, 0x03),
+            (KdfAlgorithm::Shake128, 0x10),
+            (KdfAlgorithm::Shake256, 0x11),
+            (KdfAlgorithm::TurboShake128, 0x12),
+            (KdfAlgorithm::TurboShake256, 0x13),
+        ] {
+            assert_eq!(u16::from(kdf), id, "{kdf:?}");
+            assert_eq!(KdfAlgorithm::try_from(id).unwrap(), kdf);
+        }
+
+        for unknown in [0x00, 0x04, 0x14, 0xff] {
+            assert_eq!(
+                KdfAlgorithm::try_from(unknown).unwrap_err(),
+                Error::UnknownIdentifier
+            );
+        }
+    }
+
+    /// Check `Nsecret`, `Nsk`, and `Npk` (and `Nenc`) against RFC 9180, Table 2.
+    #[test]
+    fn kem_lengths() {
+        for (kem, n_secret, n_sk, n_pk) in [
+            (KemAlgorithm::P256Sha256, 32, 32, 65),
+            (KemAlgorithm::P384Sha384, 48, 48, 97),
+            (KemAlgorithm::P521Sha512, 64, 66, 133),
+            (KemAlgorithm::X25519Sha256, 32, 32, 32),
+            (KemAlgorithm::X448Sha512, 64, 56, 56),
+        ] {
+            assert_eq!(kem.n_secret(), n_secret, "{kem:?} n_secret");
+            assert_eq!(kem.n_sk(), n_sk, "{kem:?} n_sk");
+            assert_eq!(kem.n_pk(), n_pk, "{kem:?} n_pk");
+            assert_eq!(kem.n_enc(), n_pk, "{kem:?} n_enc");
+        }
     }
 
     fn hex(s: &str) -> Vec<u8> {
