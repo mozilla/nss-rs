@@ -4,10 +4,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use std::{
-    os::raw::c_uint,
-    ptr::{null, null_mut},
-};
+use std::{os::raw::c_uint, ptr::null_mut};
 
 use crate::{
     aead::AeadAlgorithms,
@@ -15,7 +12,7 @@ use crate::{
     err::{Error, IntoResult as _, Res},
     init,
     item::{SECItem, SECItemBorrowed, ScopedSECItem},
-    p11::{self, HpkeContext, PRBool, PublicKey, SymKey},
+    p11::{self, PublicKey, SymKey},
 };
 
 macro_rules! hpke_algorithm_id {
@@ -23,28 +20,29 @@ macro_rules! hpke_algorithm_id {
     // h = the HPKE-native type from the p11 bindings
     // n = the name to give the variant (`t::n` is the target)
     // v = the integer value allocated to that variant in the HPKE spec
-    ($t:ident: $h:ty { $($n:ident = $v:expr),+ $(,)? }) => {
+    ($t:ident: $m:ident { $($n:ident = $v:ident),+ $(,)? }) => {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
+#[expect(clippy::cast_possible_truncation, reason = "constants")]
 pub enum $t {
-    $($n = $v),+
+    $($n = p11::$m::$v as u16),+
 }
 
 impl TryFrom<u16> for $t {
-    type Error = $crate::err::Error;
-    fn try_from(v: u16) -> Result<Self, $crate::err::Error> {
-        match v {
-            $($v => Ok(Self::$n),)+
-            _ => Err($crate::err::Error::UnknownIdentifier),
-        }
-    }
-}
+    type Error = Error;
+              fn try_from(v: u16) -> Res<Self> {
+                  match p11::$m::Type::from(v) {
+                      $(p11::$m::$v => Ok(Self::$n),)+
+                      _ => Err(Error::UnknownIdentifier),
+                  }
+              }
+          }
 
-impl From<$t> for $h {
-    fn from(value: $t) -> Self {
-        Self::from(u16::from(value))
-    }
-}
+          impl From<$t> for p11::$m::Type {
+              fn from(v: $t) -> Self {
+                  match v { $($t::$n => p11::$m::$v,)+ }
+              }
+          }
 
 impl From<$t> for u16 {
     fn from(value: $t) -> Self {
@@ -58,13 +56,13 @@ impl From<$t> for u16 {
 // The other KEMs are listed so that their identifiers can be parsed,
 // but `Config::supported` returns `false` for them
 // and attempts to create an HPKE context with them will fail.
-hpke_algorithm_id!(KemAlgorithm: p11::HpkeKemId::Type {
-    P256Sha256 = 16,
-    P384Sha384 = 17,
-    P521Sha512 = 18,
-    X25519Sha256 = 32,
-    X448Sha512 = 33,
-    Mlkem768X25519 = 25722,
+hpke_algorithm_id!(KemAlgorithm: HpkeKemId {
+      P256Sha256 = HpkeDhKemP256Sha256,
+      P384Sha384 = HpkeDhKemP384Sha384,
+      P521Sha512 = HpkeDhKemP521Sha512,
+      X25519Sha256 = HpkeDhKemX25519Sha256,
+      X448Sha512 = HpkeDhKemX448Sha512,
+      // Mlkem768X25519 = HpkeKemXWing, // Not landed in NSS yet.
 });
 
 impl TryFrom<KemAlgorithm> for Curve {
@@ -75,7 +73,7 @@ impl TryFrom<KemAlgorithm> for Curve {
             KemAlgorithm::P384Sha384 => Ok(Self::P384),
             KemAlgorithm::P521Sha512 => Ok(Self::P521),
             KemAlgorithm::X25519Sha256 => Ok(Self::X25519),
-            KemAlgorithm::X448Sha512 | KemAlgorithm::Mlkem768X25519 => Err(Error::UnsupportedCurve),
+            KemAlgorithm::X448Sha512 => Err(Error::UnsupportedCurve),
         }
     }
 }
@@ -110,7 +108,7 @@ impl KemAlgorithm {
     #[must_use]
     pub const fn n_secret(self) -> usize {
         match self {
-            Self::P256Sha256 | Self::X25519Sha256 | Self::Mlkem768X25519 => 32,
+            Self::P256Sha256 | Self::X25519Sha256 /* | Self::Mlkem768X25519 */ => 32,
             Self::P384Sha384 => 48,
             Self::P521Sha512 | Self::X448Sha512 => 64,
         }
@@ -119,11 +117,8 @@ impl KemAlgorithm {
     /// The length of an encapsulated key (`Nenc`).
     #[must_use]
     pub const fn n_enc(self) -> usize {
-        match self {
-            Self::Mlkem768X25519 => 1120,
-            // DH-based KEMs encapsulate an encoded ephemeral public key.
-            _ => self.n_pk(),
-        }
+        // DH-based KEMs encapsulate an encoded ephemeral public key.
+        self.n_pk()
     }
 
     /// The length of an encoded public key (`Npk`).
@@ -135,7 +130,7 @@ impl KemAlgorithm {
             Self::P256Sha256 => 65,
             Self::P384Sha384 => 97,
             Self::P521Sha512 => 133,
-            Self::Mlkem768X25519 => 1216,
+            // Self::Mlkem768X25519 => 1216,
         }
     }
 
@@ -143,7 +138,7 @@ impl KemAlgorithm {
     #[must_use]
     pub const fn n_sk(self) -> usize {
         match self {
-            Self::P256Sha256 | Self::X25519Sha256 | Self::Mlkem768X25519 => 32,
+            Self::P256Sha256 | Self::X25519Sha256 /* | Self::Mlkem768X25519 */ => 32,
             Self::P384Sha384 => 48,
             Self::X448Sha512 => 56,
             Self::P521Sha512 => 66,
@@ -194,7 +189,7 @@ impl KemAlgorithm {
         // First ask for the length, so that a mismatched key is not copied.
         unsafe { p11::PK11_HPKE_Serialize(**pk, null_mut(), &raw mut len, 0) }.into_result()?;
         if usize::try_from(len)? != self.n_pk() {
-            return Err(Error::UnsupportedCipher);
+            return Err(Error::InvalidInput);
         }
         let mut buf = vec![0; self.n_pk()];
         unsafe {
@@ -211,10 +206,14 @@ impl KemAlgorithm {
     }
 }
 
-hpke_algorithm_id!(KdfAlgorithm: p11::HpkeKdfId::Type {
-    HkdfSha256 = 1,
-    HkdfSha384 = 2,
-    HkdfSha512 = 3,
+hpke_algorithm_id!(KdfAlgorithm: HpkeKdfId {
+    HkdfSha256 = HpkeKdfHkdfSha256,
+    HkdfSha384 = HpkeKdfHkdfSha384,
+    HkdfSha512 = HpkeKdfHkdfSha512,
+    Shake128 = HpkeKdfShake128,
+    Shake256 = HpkeKdfShake256,
+    TurboShake128 = HpkeKdfTurboShake128,
+    TurboShake256 = HpkeKdfTurboShake256,
 });
 
 impl KdfAlgorithm {
@@ -222,9 +221,9 @@ impl KdfAlgorithm {
     #[must_use]
     pub const fn n_h(self) -> usize {
         match self {
-            Self::HkdfSha256 => 32,
+            Self::HkdfSha256 | Self::Shake128 | Self::TurboShake128 => 32,
             Self::HkdfSha384 => 48,
-            Self::HkdfSha512 => 64,
+            Self::HkdfSha512 | Self::Shake256 | Self::TurboShake256 => 64,
         }
     }
 }
@@ -236,6 +235,10 @@ impl TryFrom<KdfAlgorithm> for crate::hkdf::HkdfAlgorithm {
             KdfAlgorithm::HkdfSha256 => Ok(Self::HKDF_SHA2_256),
             KdfAlgorithm::HkdfSha384 => Ok(Self::HKDF_SHA2_384),
             KdfAlgorithm::HkdfSha512 => Ok(Self::HKDF_SHA2_512),
+            KdfAlgorithm::Shake128
+            | KdfAlgorithm::Shake256
+            | KdfAlgorithm::TurboShake128
+            | KdfAlgorithm::TurboShake256 => Err(Error::UnsupportedHash),
         }
     }
 }
@@ -313,50 +316,68 @@ pub trait Exporter {
     }
 }
 
-unsafe fn destroy_hpke_context(cx: *mut HpkeContext) {
-    unsafe {
-        p11::PK11_HPKE_DestroyContext(cx, PRBool::from(true));
-    }
-}
+// `scoped_ptr` declares `Context` as public, so avoid exposing it.
+mod context {
+    use std::{
+        os::raw::c_uint,
+        ptr::{null, null_mut},
+    };
 
-scoped_ptr!(Context, HpkeContext, destroy_hpke_context);
+    use crate::{
+        IntoResult as _, Res,
+        hpke::{Config, Exporter},
+        init,
+        item::SECItemBorrowed,
+        p11::{self, HpkeContext, PRBool, SymKey},
+    };
 
-impl Context {
-    fn new(config: Config) -> Res<Self> {
-        init()?;
-        let ptr = unsafe {
-            p11::PK11_HPKE_NewContext(
-                p11::HpkeKemId::Type::from(config.kem),
-                p11::HpkeKdfId::Type::from(config.kdf),
-                p11::HpkeAeadId::Type::from(config.aead),
-                null_mut(),
-                null(),
-            )
-        };
-        Self::from_ptr(ptr)
-    }
-}
-
-// SAFETY: NSS doesn't tie contexts to the thread that created it.
-// `Context` is not `Sync`, so there can be no concurrent access.
-unsafe impl Send for Context {}
-
-impl Exporter for Context {
-    fn export(&self, info: &[u8], len: usize) -> Res<SymKey> {
-        let mut out: *mut p11::PK11SymKey = null_mut();
-
+    unsafe fn destroy_hpke_context(cx: *mut HpkeContext) {
         unsafe {
-            p11::PK11_HPKE_ExportSecret(
-                **self,
-                SECItemBorrowed::try_wrap(info)?.as_ptr().cast_mut(), // const_cast!
-                c_uint::try_from(len)?,
-                &raw mut out,
-            )
+            p11::PK11_HPKE_DestroyContext(cx, PRBool::from(true));
         }
-        .into_result()?;
-        SymKey::from_ptr(out)
+    }
+
+    scoped_ptr!(Context, HpkeContext, destroy_hpke_context);
+
+    impl Context {
+        pub fn new(config: Config) -> Res<Self> {
+            init()?;
+            let ptr = unsafe {
+                p11::PK11_HPKE_NewContext(
+                    p11::HpkeKemId::Type::from(config.kem),
+                    p11::HpkeKdfId::Type::from(config.kdf),
+                    p11::HpkeAeadId::Type::from(config.aead),
+                    null_mut(),
+                    null(),
+                )
+            };
+            Self::from_ptr(ptr)
+        }
+    }
+
+    // SAFETY: NSS doesn't tie contexts to the thread that created it.
+    // `Context` is not `Sync`, so there can be no concurrent access.
+    unsafe impl Send for Context {}
+
+    impl Exporter for Context {
+        fn export(&self, info: &[u8], len: usize) -> Res<SymKey> {
+            let mut out: *mut p11::PK11SymKey = null_mut();
+
+            unsafe {
+                p11::PK11_HPKE_ExportSecret(
+                    **self,
+                    SECItemBorrowed::try_wrap(info)?.as_ptr(),
+                    c_uint::try_from(len)?,
+                    &raw mut out,
+                )
+            }
+            .into_result()?;
+            SymKey::from_ptr(out)
+        }
     }
 }
+
+use context::Context;
 
 #[expect(clippy::module_name_repetitions)]
 pub struct HpkeS {
@@ -712,8 +733,7 @@ mod test {
         for kem in [
             KemAlgorithm::P521Sha512,
             KemAlgorithm::X448Sha512,
-            // The fails when the https://phabricator.services.mozilla.com/D320091 stack lands in NSS.
-            KemAlgorithm::Mlkem768X25519,
+            // KemAlgorithm::Mlkem768X25519,
         ] {
             let cfg = Config {
                 kem,
@@ -733,20 +753,10 @@ mod test {
 
     #[test]
     fn recv_bad_enc() {
+        fixture_init();
         let keys = KemAlgorithm::X25519Sha256.generate_key_pair().unwrap();
         let res = HpkeR::new(Config::default(), &keys, &[1], INFO);
         assert!(matches!(res, Err(Error::InvalidInput)));
-    }
-
-    #[test]
-    fn mlkem768_x25519_identifier_and_sizes() {
-        let kem = KemAlgorithm::try_from(0x647a).unwrap();
-        assert_eq!(kem, KemAlgorithm::Mlkem768X25519);
-        assert_eq!(u16::from(kem), 0x647a);
-        assert_eq!(kem.n_secret(), 32);
-        assert_eq!(kem.n_enc(), 1120);
-        assert_eq!(kem.n_pk(), 1216);
-        assert_eq!(kem.n_sk(), 32);
     }
 
     fn hex(s: &str) -> Vec<u8> {
