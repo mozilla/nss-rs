@@ -14,6 +14,7 @@ mod exp;
 mod wrap;
 
 pub mod aead;
+pub mod aescbc;
 pub mod agent;
 mod agentio;
 mod auth;
