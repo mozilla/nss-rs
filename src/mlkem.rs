@@ -5,6 +5,8 @@
 // except according to those terms.
 
 //! ML-KEM (FIPS 203).
+//!
+//! Lengths follow the HPKE (RFC 9180) names: `N_SK`, `n_pk`, `n_enc` and `N_SECRET`.
 
 use std::ptr;
 
@@ -20,8 +22,10 @@ use crate::{
     },
 };
 
-pub const SEED_LEN: usize = 64;
-pub const SHARED_SECRET_LEN: usize = 32;
+/// The length of the `d || z` seed that a private key is generated from.
+pub const N_SK: usize = 64;
+/// The length of the shared secret.
+pub const N_SECRET: usize = 32;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Variant {
@@ -30,16 +34,18 @@ pub enum Variant {
 }
 
 impl Variant {
+    /// The length of an encapsulation key.
     #[must_use]
-    pub const fn public_key_len(self) -> usize {
+    pub const fn n_pk(self) -> usize {
         match self {
             Self::MlKem768 => 1184,
             Self::MlKem1024 => 1568,
         }
     }
 
+    /// The length of a ciphertext.
     #[must_use]
-    pub const fn ciphertext_len(self) -> usize {
+    pub const fn n_enc(self) -> usize {
         match self {
             Self::MlKem768 => 1088,
             Self::MlKem1024 => 1568,
@@ -54,25 +60,21 @@ impl Variant {
     }
 }
 
-/// Deterministically generate a key pair from a 64-byte `d || z` seed.
-///
-/// Returns the private key and the encoded encapsulation key.
-pub fn keygen_from_seed(variant: Variant, seed: &[u8; SEED_LEN]) -> Res<(PrivateKey, Vec<u8>)> {
+/// Deterministically generate a key pair from a `d || z` seed.
+pub fn keygen_from_seed(variant: Variant, seed: &[u8; N_SK]) -> Res<(PrivateKey, PublicKey)> {
     init()?;
     let sk = key::import_seed(variant.oid(), seed)?;
-    let pk = key::convert_to_public(&sk)?.key_data()?.to_vec();
-    if pk.len() != variant.public_key_len() {
-        return Err(Error::Internal);
-    }
+    let pk = key::convert_to_public(&sk)?;
     Ok((sk, pk))
 }
 
 /// Import an encoded encapsulation key.
 ///
-/// NSS performs the FIPS 203 input checks on import.
+/// Only the length is checked here.  NSS applies the FIPS 203 modulus check
+/// when the key is used by [`encapsulate`].
 pub fn import_public_key(variant: Variant, pk: &[u8]) -> Res<PublicKey> {
     init()?;
-    if pk.len() != variant.public_key_len() {
+    if pk.len() != variant.n_pk() {
         return Err(Error::InvalidInput);
     }
     key::import_raw_public(variant.oid(), pk)
@@ -82,20 +84,20 @@ const fn attrs() -> u32 {
     PK11_ATTR_SESSION | PK11_ATTR_INSENSITIVE | PK11_ATTR_PUBLIC
 }
 
-fn shared_secret(key: &SymKey) -> Res<[u8; SHARED_SECRET_LEN]> {
+fn shared_secret(key: &SymKey) -> Res<[u8; N_SECRET]> {
     key.key_data()?.try_into().map_err(|_| Error::Internal)
 }
 
-/// Encapsulate to an encoded encapsulation key.
+/// Encapsulate to an encapsulation key.
 ///
 /// Returns the shared secret and the ciphertext.
-pub fn encapsulate(variant: Variant, pk: &[u8]) -> Res<([u8; SHARED_SECRET_LEN], Vec<u8>)> {
-    let pk = import_public_key(variant, pk)?;
+pub fn encapsulate(pk: &PublicKey) -> Res<([u8; N_SECRET], Vec<u8>)> {
+    init()?;
     let mut key = ptr::null_mut();
     let mut ct = ptr::null_mut();
     secstatus_to_res(unsafe {
         p11::PK11_Encapsulate(
-            *pk,
+            **pk,
             CKM_HKDF_DERIVE,
             attrs(),
             CK_FLAGS::from(CKF_DERIVE),
@@ -105,15 +107,15 @@ pub fn encapsulate(variant: Variant, pk: &[u8]) -> Res<([u8; SHARED_SECRET_LEN],
     })?;
     let key = SymKey::from_ptr(key)?;
     let ct: ScopedSECItem = ct.into_result()?;
+    // NSS allocates the ciphertext, so this copies it once more.
     Ok((shared_secret(&key)?, ct.into_vec()))
 }
 
 /// Decapsulate a ciphertext.
-pub fn decapsulate(variant: Variant, sk: &PrivateKey, ct: &[u8]) -> Res<[u8; SHARED_SECRET_LEN]> {
+///
+/// NSS rejects a ciphertext of the wrong length for the key.
+pub fn decapsulate(sk: &PrivateKey, ct: &[u8]) -> Res<[u8; N_SECRET]> {
     init()?;
-    if ct.len() != variant.ciphertext_len() {
-        return Err(Error::InvalidInput);
-    }
     let ct = SECItemBorrowed::wrap(ct);
     let mut key = ptr::null_mut();
     secstatus_to_res(unsafe {

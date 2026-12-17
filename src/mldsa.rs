@@ -5,6 +5,8 @@
 // except according to those terms.
 
 //! Pure ML-DSA (FIPS 204).
+//!
+//! Lengths follow the HPKE (RFC 9180) style: `N_SK`, `n_pk` and `n_sig`.
 
 use std::ptr;
 
@@ -17,7 +19,8 @@ use crate::{
     p11::{self, CK_SIGN_ADDITIONAL_CONTEXT, CKH_HEDGE_PREFERRED, CKM_ML_DSA, SECOidTag},
 };
 
-pub const SEED_LEN: usize = 32;
+/// The length of the seed (ξ) that a private key is generated from.
+pub const N_SK: usize = 32;
 pub const MAX_CONTEXT_LEN: usize = 255;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,8 +31,9 @@ pub enum Variant {
 }
 
 impl Variant {
+    /// The length of a public key.
     #[must_use]
-    pub const fn public_key_len(self) -> usize {
+    pub const fn n_pk(self) -> usize {
         match self {
             Self::MlDsa44 => 1312,
             Self::MlDsa65 => 1952,
@@ -37,8 +41,9 @@ impl Variant {
         }
     }
 
+    /// The length of a signature.
     #[must_use]
-    pub const fn signature_len(self) -> usize {
+    pub const fn n_sig(self) -> usize {
         match self {
             Self::MlDsa44 => 2420,
             Self::MlDsa65 => 3309,
@@ -55,23 +60,18 @@ impl Variant {
     }
 }
 
-/// Deterministically generate a key pair from a 32-byte seed (ξ).
-///
-/// Returns the private key and the encoded public key.
-pub fn keygen_from_seed(variant: Variant, seed: &[u8; SEED_LEN]) -> Res<(PrivateKey, Vec<u8>)> {
+/// Deterministically generate a key pair from a seed (ξ).
+pub fn keygen_from_seed(variant: Variant, seed: &[u8; N_SK]) -> Res<(PrivateKey, PublicKey)> {
     init()?;
     let sk = key::import_seed(variant.oid(), seed)?;
-    let pk = key::convert_to_public(&sk)?.key_data()?.to_vec();
-    if pk.len() != variant.public_key_len() {
-        return Err(Error::Internal);
-    }
+    let pk = key::convert_to_public(&sk)?;
     Ok((sk, pk))
 }
 
 /// Import an encoded public key.
 pub fn import_public_key(variant: Variant, pk: &[u8]) -> Res<PublicKey> {
     init()?;
-    if pk.len() != variant.public_key_len() {
+    if pk.len() != variant.n_pk() {
         return Err(Error::InvalidInput);
     }
     key::import_raw_public(variant.oid(), pk)
@@ -89,11 +89,16 @@ fn context(ctx: &[u8]) -> Res<CK_SIGN_ADDITIONAL_CONTEXT> {
 }
 
 /// Sign `msg` with context string `ctx`, using hedged randomness.
-pub fn sign(variant: Variant, sk: &PrivateKey, msg: &[u8], ctx: &[u8]) -> Res<Vec<u8>> {
+pub fn sign(sk: &PrivateKey, msg: &[u8], ctx: &[u8]) -> Res<Vec<u8>> {
     init()?;
     let params = context(ctx)?;
     let params = ParamItem::wrap(&params);
-    let mut sig = vec![0u8; variant.signature_len()];
+    let len = usize::try_from(unsafe { p11::PK11_SignatureLen(**sk) })
+        .map_err(|_| Error::InvalidInput)?;
+    if len == 0 {
+        return Err(Error::InvalidInput);
+    }
+    let mut sig = vec![0u8; len];
     let mut sig_item = SECItemBorrowed::wrap_mut(&mut sig);
     let msg = SECItemBorrowed::wrap(msg);
     secstatus_to_res(unsafe {
@@ -105,7 +110,7 @@ pub fn sign(variant: Variant, sk: &PrivateKey, msg: &[u8], ctx: &[u8]) -> Res<Ve
             msg.as_ptr(),
         )
     })?;
-    if sig_item.len() != variant.signature_len() {
+    if sig_item.len() != len {
         return Err(Error::Internal);
     }
     Ok(sig)
@@ -113,19 +118,16 @@ pub fn sign(variant: Variant, sk: &PrivateKey, msg: &[u8], ctx: &[u8]) -> Res<Ve
 
 /// Verify a signature over `msg` with context string `ctx`.
 ///
-/// Returns `Ok(false)` for a bad signature.
-pub fn verify(variant: Variant, pk: &[u8], msg: &[u8], ctx: &[u8], sig: &[u8]) -> Res<bool> {
-    if sig.len() != variant.signature_len() {
-        return Ok(false);
-    }
-    let pk = import_public_key(variant, pk)?;
+/// Returns `Ok(false)` for a bad signature, including one of the wrong length.
+pub fn verify(pk: &PublicKey, msg: &[u8], ctx: &[u8], sig: &[u8]) -> Res<bool> {
+    init()?;
     let params = context(ctx)?;
     let params = ParamItem::wrap(&params);
     let sig = SECItemBorrowed::wrap(sig);
     let msg = SECItemBorrowed::wrap(msg);
     match secstatus_to_res(unsafe {
         p11::PK11_VerifyWithMechanism(
-            *pk,
+            **pk,
             CKM_ML_DSA,
             params.as_ptr(),
             sig.as_ptr(),

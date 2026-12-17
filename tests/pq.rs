@@ -49,9 +49,10 @@ fn mlkem1024_keygen_kat() {
     .try_into()
     .unwrap();
     let (_, pk) = mlkem::keygen_from_seed(mlkem::Variant::MlKem1024, &seed).unwrap();
+    let pk = pk.key_data().unwrap();
     assert_eq!(pk.len(), 1568);
     assert_eq!(
-        sha3_256(&pk),
+        sha3_256(pk),
         hex("88a8fd05cd6da066d2bab105299b3ee66605bd5a803760af56a6033cb9d3b924")
     );
 }
@@ -61,13 +62,14 @@ fn mlkem_round_trip() {
     fixture_init();
     for v in [mlkem::Variant::MlKem768, mlkem::Variant::MlKem1024] {
         let (sk, pk) = mlkem::keygen_from_seed(v, &[7; 64]).unwrap();
-        let (ss, mut ct) = mlkem::encapsulate(v, &pk).unwrap();
-        assert_eq!(ct.len(), v.ciphertext_len());
-        assert_eq!(mlkem::decapsulate(v, &sk, &ct).unwrap(), ss);
+        let (ss, mut ct) = mlkem::encapsulate(&pk).unwrap();
+        assert_eq!(pk.key_data().unwrap().len(), v.n_pk());
+        assert_eq!(ct.len(), v.n_enc());
+        assert_eq!(mlkem::decapsulate(&sk, &ct).unwrap(), ss);
 
         ct[0] ^= 1;
-        assert_ne!(mlkem::decapsulate(v, &sk, &ct).unwrap(), ss);
-        assert!(mlkem::decapsulate(v, &sk, &ct[1..]).is_err());
+        assert_ne!(mlkem::decapsulate(&sk, &ct).unwrap(), ss);
+        assert!(mlkem::decapsulate(&sk, &ct[1..]).is_err());
     }
 }
 
@@ -75,9 +77,9 @@ fn mlkem_round_trip() {
 fn mlkem_bad_public_key() {
     fixture_init();
     let v = mlkem::Variant::MlKem1024;
-    assert!(mlkem::encapsulate(v, &[0; 1567]).is_err());
+    assert!(mlkem::import_public_key(v, &[0; 1567]).is_err());
     // Coefficients must be reduced mod q (FIPS 203 modulus check).
-    assert!(mlkem::encapsulate(v, &[0xff; 1568]).is_err());
+    assert!(mlkem::encapsulate(&mlkem::import_public_key(v, &[0xff; 1568]).unwrap()).is_err());
 }
 
 // libcrux nistkats-87.json (via NSS gtests/freebl_gtest/kat/mldsa_keygen.h).
@@ -89,7 +91,7 @@ fn mldsa87_keygen_kat() {
         .unwrap();
     let (_, pk) = mldsa::keygen_from_seed(mldsa::Variant::MlDsa87, &seed).unwrap();
     assert_eq!(
-        sha3_256(&pk),
+        sha3_256(pk.key_data().unwrap()),
         hex("f93ea70e0db314aa759b9c211ee6c7c5f06391d9e133e032a2217754c75e0f15")
     );
 }
@@ -104,17 +106,17 @@ fn mldsa_sign_verify() {
         mldsa::Variant::MlDsa87,
     ] {
         let (sk, pk) = mldsa::keygen_from_seed(v, &[3; 32]).unwrap();
-        let sig = mldsa::sign(v, &sk, msg, b"ctx").unwrap();
-        assert_eq!(sig.len(), v.signature_len());
-        assert!(mldsa::verify(v, &pk, msg, b"ctx", &sig).unwrap());
-        assert!(!mldsa::verify(v, &pk, msg, b"", &sig).unwrap());
-        assert!(!mldsa::verify(v, &pk, b"other", b"ctx", &sig).unwrap());
+        let sig = mldsa::sign(&sk, msg, b"ctx").unwrap();
+        assert_eq!(sig.len(), v.n_sig());
+        assert!(mldsa::verify(&pk, msg, b"ctx", &sig).unwrap());
+        assert!(!mldsa::verify(&pk, msg, b"", &sig).unwrap());
+        assert!(!mldsa::verify(&pk, b"other", b"ctx", &sig).unwrap());
 
         let mut bad = sig.clone();
         bad[10] ^= 1;
-        assert!(!mldsa::verify(v, &pk, msg, b"ctx", &bad).unwrap());
-        assert!(!mldsa::verify(v, &pk, msg, b"ctx", &sig[1..]).unwrap());
+        assert!(!mldsa::verify(&pk, msg, b"ctx", &bad).unwrap());
+        assert!(!mldsa::verify(&pk, msg, b"ctx", &sig[1..]).unwrap());
     }
     let (sk, _) = mldsa::keygen_from_seed(mldsa::Variant::MlDsa87, &[3; 32]).unwrap();
-    assert!(mldsa::sign(mldsa::Variant::MlDsa87, &sk, msg, &[0; 256]).is_err());
+    assert!(mldsa::sign(&sk, msg, &[0; 256]).is_err());
 }
