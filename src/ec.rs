@@ -14,17 +14,14 @@ use crate::{
     item::{SECItemBorrowed, SECItemMut, ScopedSECItem},
     null_safe_slice,
     p11::{
-        self, CK_FLAGS, CK_INVALID_HANDLE, CK_MECHANISM_TYPE, CKA_DERIVE, CKA_VALUE, CKD_NULL,
-        CKF_DERIVE, CKF_SIGN, CKF_VERIFY, CKM_EC_EDWARDS_KEY_PAIR_GEN, CKM_EC_KEY_PAIR_GEN,
+        self, CK_FLAGS, CK_MECHANISM_TYPE, CKA_DERIVE, CKA_VALUE, CKD_NULL, CKF_DERIVE, CKF_SIGN,
+        CKF_VERIFY, CKM_EC_EDWARDS_KEY_PAIR_GEN, CKM_EC_KEY_PAIR_GEN,
         CKM_EC_MONTGOMERY_KEY_PAIR_GEN, CKM_ECDH1_DERIVE, CKM_ECDSA, CKM_ECDSA_SHA256,
-        CKM_ECDSA_SHA384, CKM_ECDSA_SHA512, CKM_EDDSA, CKM_SHA512_HMAC, KU_ALL,
-        PK11_ATTR_INSENSITIVE, PK11_ATTR_PRIVATE, PK11_ATTR_PUBLIC, PK11_ATTR_SENSITIVE,
-        PK11_ATTR_SESSION, PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPairWithOpFlags,
-        PK11_ImportDERPrivateKeyInfoAndReturnKey, PK11_ImportPublicKey, PK11_PubDeriveWithKDF,
-        PK11_ReadRawAttribute, PK11ObjectType::PK11_TypePrivKey,
-        SECKEY_DecodeDERSubjectPublicKeyInfo, SECOidTag, Slot,
+        CKM_ECDSA_SHA384, CKM_ECDSA_SHA512, CKM_EDDSA, CKM_SHA512_HMAC, PK11_ATTR_INSENSITIVE,
+        PK11_ATTR_PRIVATE, PK11_ATTR_PUBLIC, PK11_ATTR_SENSITIVE, PK11_ATTR_SESSION,
+        PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPairWithOpFlags, PK11_PubDeriveWithKDF,
+        PK11_ReadRawAttribute, PK11ObjectType::PK11_TypePrivKey, SECOidTag, Slot,
     },
-    ssl::PRBool,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -202,51 +199,7 @@ pub fn export_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
     Ok(sk.into_vec())
 }
 
-pub fn import_spki(spki: &[u8]) -> Res<PublicKey> {
-    init()?;
-    let spki_item = SECItemBorrowed::wrap(spki);
-    let spki_item_ptr = spki_item.as_ptr();
-    let slot = Slot::internal()?;
-    unsafe {
-        let spki = SECKEY_DecodeDERSubjectPublicKeyInfo(spki_item_ptr).into_result()?;
-        let pk: PublicKey = p11::SECKEY_ExtractPublicKey(spki.as_mut().ok_or(Error::InvalidInput)?)
-            .into_result()?;
-
-        let handle = PK11_ImportPublicKey(*slot, *pk, PRBool::from(false));
-        if handle == CK_INVALID_HANDLE {
-            return Err(Error::InvalidInput);
-        }
-
-        Ok(pk)
-    }
-}
-
-pub fn import_pkcs8(pki: &[u8]) -> Res<PrivateKey> {
-    init()?;
-
-    // Get the PKCS11 slot
-    let slot = Slot::internal()?;
-    let der_pki = SECItemBorrowed::wrap(pki);
-
-    // Create a pointer for the private key
-    let mut pk_ptr = ptr::null_mut();
-
-    secstatus_to_res(unsafe {
-        PK11_ImportDERPrivateKeyInfoAndReturnKey(
-            *slot,
-            der_pki.as_ptr().cast_mut(), // const_cast!
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-            0,
-            KU_ALL,
-            &raw mut pk_ptr,
-            ptr::null_mut(),
-        )
-    })?;
-
-    PrivateKey::from_ptr(pk_ptr)
-}
+pub use crate::key::{convert_to_public, import_pkcs8, import_spki};
 
 pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
     init()?;
@@ -255,11 +208,6 @@ pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
         PK11_ReadRawAttribute(PK11_TypePrivKey, key.cast(), CKA_VALUE, key_item.as_mut())
     })?;
     Ok(key_item.as_slice().to_owned())
-}
-
-pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
-    init()?;
-    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
 }
 
 pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
@@ -319,12 +267,17 @@ fn sign_internal(
     Ok(sigbuf)
 }
 
-/// Pick an ECDSA mechanism, using the optionally-specified hash algorithm.
-const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
+/// Pick an ECDSA mechanism for the hash algorithm.
+///
+/// NSS has no ECDSA mechanisms with SHA-3.
+const fn ecdsa_mech(hash: HashAlgorithm) -> Res<CK_MECHANISM_TYPE> {
     match hash {
-        HashAlgorithm::SHA2_256 => CKM_ECDSA_SHA256,
-        HashAlgorithm::SHA2_384 => CKM_ECDSA_SHA384,
-        HashAlgorithm::SHA2_512 => CKM_ECDSA_SHA512,
+        HashAlgorithm::SHA2_256 => Ok(CKM_ECDSA_SHA256),
+        HashAlgorithm::SHA2_384 => Ok(CKM_ECDSA_SHA384),
+        HashAlgorithm::SHA2_512 => Ok(CKM_ECDSA_SHA512),
+        HashAlgorithm::SHA3_256 | HashAlgorithm::SHA3_384 | HashAlgorithm::SHA3_512 => {
+            Err(Error::InvalidInput)
+        }
     }
 }
 
@@ -333,7 +286,7 @@ const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
 /// This signs a hash over the input with the chosen hash,
 /// then generates a signature.
 pub fn sign_ecdsa(secret_key: &PrivateKey, hash: HashAlgorithm, data: &[u8]) -> Res<Vec<u8>> {
-    sign_internal(secret_key, data, ecdsa_mech(hash))
+    sign_internal(secret_key, data, ecdsa_mech(hash)?)
 }
 
 /// Generate an ECDSA signature without hashing.
@@ -387,7 +340,7 @@ pub fn verify_ecdsa(
     data: &[u8],
     signature: &[u8],
 ) -> Res<bool> {
-    verify_internal(public_key, data, signature, ecdsa_mech(hash))
+    verify_internal(public_key, data, signature, ecdsa_mech(hash)?)
 }
 
 /// Validate an ECDSA digest signature.

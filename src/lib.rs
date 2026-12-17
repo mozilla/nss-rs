@@ -32,6 +32,9 @@ pub mod der;
 pub mod ec;
 pub mod hash;
 pub mod hmac;
+pub mod key;
+pub mod mldsa;
+pub mod mlkem;
 pub mod p11;
 pub mod pbkdf2;
 pub mod pk11_utils;
@@ -72,7 +75,8 @@ pub use self::{
     },
     err::{Error, IntoResult, PRErrorCode, Res, secstatus_to_res},
     ext::{ExtensionHandler, ExtensionHandlerResult, ExtensionWriterResult},
-    p11::{PrivateKey, PublicKey, SymKey, random, randomize},
+    key::{PrivateKey, PublicKey},
+    p11::{SymKey, random, randomize},
     replay::AntiReplay,
     secrets::SecretDirection,
     ssl::Opt,
