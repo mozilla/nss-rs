@@ -30,19 +30,19 @@ pub enum $t {
 
 impl TryFrom<u16> for $t {
     type Error = Error;
-              fn try_from(v: u16) -> Res<Self> {
-                  match p11::$m::Type::from(v) {
-                      $(p11::$m::$v => Ok(Self::$n),)+
-                      _ => Err(Error::UnknownIdentifier),
-                  }
-              }
-          }
+    fn try_from(v: u16) -> Res<Self> {
+        match p11::$m::Type::from(v) {
+            $(p11::$m::$v => Ok(Self::$n),)+
+                _ => Err(Error::UnknownIdentifier),
+        }
+    }
+}
 
-          impl From<$t> for p11::$m::Type {
-              fn from(v: $t) -> Self {
-                  match v { $($t::$n => p11::$m::$v,)+ }
-              }
-          }
+impl From<$t> for p11::$m::Type {
+    fn from(v: $t) -> Self {
+        match v { $($t::$n => p11::$m::$v,)+ }
+    }
+}
 
 impl From<$t> for u16 {
     fn from(value: $t) -> Self {
