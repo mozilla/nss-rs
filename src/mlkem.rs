@@ -13,11 +13,11 @@ use crate::{
     err::{Error, IntoResult as _, secstatus_to_res},
     init,
     item::{SECItemBorrowed, ScopedSECItem},
+    key,
     p11::{
         self, CK_FLAGS, CKF_DERIVE, CKM_HKDF_DERIVE, PK11_ATTR_INSENSITIVE, PK11_ATTR_PUBLIC,
         PK11_ATTR_SESSION, SECOidTag, SymKey,
     },
-    pqkey,
 };
 
 pub const SEED_LEN: usize = 64;
@@ -59,9 +59,8 @@ impl Variant {
 /// Returns the private key and the encoded encapsulation key.
 pub fn keygen_from_seed(variant: Variant, seed: &[u8; SEED_LEN]) -> Res<(PrivateKey, Vec<u8>)> {
     init()?;
-    let sk = pqkey::import_seed(variant.oid(), seed)?;
-    let pk = unsafe { p11::SECKEY_ConvertToPublicKey(*sk) }.into_result()?;
-    let pk = pqkey::public_value(&pk)?;
+    let sk = key::import_seed(variant.oid(), seed)?;
+    let pk = key::convert_to_public(&sk)?.key_data()?.to_vec();
     if pk.len() != variant.public_key_len() {
         return Err(Error::Internal);
     }
@@ -76,7 +75,7 @@ pub fn import_public_key(variant: Variant, pk: &[u8]) -> Res<PublicKey> {
     if pk.len() != variant.public_key_len() {
         return Err(Error::InvalidInput);
     }
-    pqkey::import_public(variant.oid(), pk)
+    key::import_raw_public(variant.oid(), pk)
 }
 
 const fn attrs() -> u32 {

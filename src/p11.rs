@@ -20,8 +20,6 @@ use std::{
 
 use crate::{
     err::{Error, Res, secstatus_to_res},
-    item::SECItemMut,
-    nss_prelude::SECITEM_ZfreeItem,
     null_safe_slice,
 };
 
@@ -66,105 +64,7 @@ scoped_ptr!(
     SECKEY_DestroySubjectPublicKeyInfo
 );
 
-scoped_ptr!(PublicKey, SECKEYPublicKey, SECKEY_DestroyPublicKey);
-impl_clone!(PublicKey, SECKEY_CopyPublicKey);
-
-impl PublicKey {
-    /// Get [the HPKE serialization][0] of the public key.
-    ///
-    /// This is only supported for [P256], [P384], [P521], and [X25519] EC keys.
-    ///
-    /// # Errors
-    ///
-    /// * [`Error::InvalidInput`][]: for non-HPKE key types.
-    ///
-    /// [0]: https://www.rfc-editor.org/rfc/rfc9180.html#section-7.1.1
-    /// [P256]: crate::ec::Curve::P256
-    /// [P384]: crate::ec::Curve::P384
-    /// [P521]: crate::ec::Curve::P521
-    /// [X25519]: crate::ec::Curve::X25519
-    pub fn key_data(&self) -> Res<&[u8]> {
-        let ptr = unsafe { self.ptr.as_ref() }.ok_or(Error::InvalidInput)?;
-
-        if ptr.keyType != KeyType_ecKey && ptr.keyType != KeyType_ecMontKey {
-            return Err(Error::InvalidInput);
-        }
-
-        // This is data embedded in the key struct, so we can treat it as a borrow.
-        Ok(unsafe { ptr.u.ec.as_ref().publicValue.as_slice() })
-    }
-
-    /// Get the DER-encoded serialization of an EC point.
-    pub fn key_data_alt(&self) -> Res<Vec<u8>> {
-        let mut key_item = SECItemMut::make_empty();
-        secstatus_to_res(unsafe {
-            PK11_ReadRawAttribute(
-                PK11ObjectType::PK11_TypePubKey,
-                (**self).cast(),
-                CKA_EC_POINT,
-                key_item.as_mut(),
-            )
-        })?;
-        Ok(key_item.as_slice().to_owned())
-    }
-}
-
-impl Debug for PublicKey {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        if let Ok(b) = self.key_data() {
-            write!(f, "PublicKey {}", hex_with_len(b))
-        } else {
-            write!(f, "Opaque PublicKey")
-        }
-    }
-}
-
-scoped_ptr!(PrivateKey, SECKEYPrivateKey, SECKEY_DestroyPrivateKey);
-impl_clone!(PrivateKey, SECKEY_CopyPrivateKey);
-
-impl PrivateKey {
-    /// Get the bits of the private key.
-    ///
-    /// # Errors
-    ///
-    /// When the key cannot be exported, which can be because the type is not supported
-    /// or because the key data cannot be extracted from the PKCS#11 module.
-    ///
-    /// # Panics
-    ///
-    /// When the values are too large to fit.  So never.
-    pub fn key_data(&self) -> Res<Vec<u8>> {
-        let mut key_item = SECItemMut::make_empty();
-        secstatus_to_res(unsafe {
-            PK11_ReadRawAttribute(
-                PK11ObjectType::PK11_TypePrivKey,
-                (**self).cast(),
-                CKA_VALUE,
-                key_item.as_mut(),
-            )
-        })?;
-        let slc = unsafe { null_safe_slice(key_item.as_ref().data, key_item.as_ref().len) };
-        let key = Vec::from(slc);
-        // The data that `key_item` refers to needs to be freed, but we can't
-        // use the scoped `Item` implementation.  This is OK as long as nothing
-        // panics between `PK11_ReadRawAttribute` succeeding and here.
-        unsafe {
-            SECITEM_ZfreeItem(key_item.as_mut(), PRBool::from(false));
-        }
-        Ok(key)
-    }
-}
-unsafe impl Send for PrivateKey {}
-
-impl Debug for PrivateKey {
-    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
-        if let Ok(b) = self.key_data() {
-            write!(f, "PrivateKey {}", hex_with_len(b))
-        } else {
-            write!(f, "Opaque PrivateKey")
-        }
-    }
-}
+pub use crate::key::{PrivateKey, PublicKey};
 
 scoped_ptr!(Slot, PK11SlotInfo, PK11_FreeSlot);
 

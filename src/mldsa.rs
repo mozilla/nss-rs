@@ -10,11 +10,11 @@ use std::ptr;
 
 use crate::{
     PrivateKey, PublicKey, Res,
-    err::{Error, IntoResult as _, sec::SEC_ERROR_BAD_SIGNATURE, secstatus_to_res},
+    err::{Error, sec::SEC_ERROR_BAD_SIGNATURE, secstatus_to_res},
     init,
     item::{ParamItem, SECItemBorrowed},
+    key,
     p11::{self, CK_SIGN_ADDITIONAL_CONTEXT, CKH_HEDGE_PREFERRED, CKM_ML_DSA, SECOidTag},
-    pqkey,
 };
 
 pub const SEED_LEN: usize = 32;
@@ -60,9 +60,8 @@ impl Variant {
 /// Returns the private key and the encoded public key.
 pub fn keygen_from_seed(variant: Variant, seed: &[u8; SEED_LEN]) -> Res<(PrivateKey, Vec<u8>)> {
     init()?;
-    let sk = pqkey::import_seed(variant.oid(), seed)?;
-    let pk = unsafe { p11::SECKEY_ConvertToPublicKey(*sk) }.into_result()?;
-    let pk = pqkey::public_value(&pk)?;
+    let sk = key::import_seed(variant.oid(), seed)?;
+    let pk = key::convert_to_public(&sk)?.key_data()?.to_vec();
     if pk.len() != variant.public_key_len() {
         return Err(Error::Internal);
     }
@@ -75,7 +74,7 @@ pub fn import_public_key(variant: Variant, pk: &[u8]) -> Res<PublicKey> {
     if pk.len() != variant.public_key_len() {
         return Err(Error::InvalidInput);
     }
-    pqkey::import_public(variant.oid(), pk)
+    key::import_raw_public(variant.oid(), pk)
 }
 
 fn context(ctx: &[u8]) -> Res<CK_SIGN_ADDITIONAL_CONTEXT> {
