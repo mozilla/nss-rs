@@ -12,7 +12,7 @@ use crate::{
     aead::{Aead, AeadAlgorithms, Mode, NONCE_LEN},
     constants::{Cipher, Version},
     err::{Error, Res},
-    hkdf::{self, Hkdf, HkdfAlgorithm},
+    hkdf::{self, Hkdf, HkdfAlgorithm, KeyMechanism},
     p11::{SymKey, random},
 };
 
@@ -69,13 +69,11 @@ impl SelfEncrypt {
         debug_assert_eq!(salt.len(), Self::SALT_LENGTH);
         let hkdf = Hkdf::new(self.kdf);
         let prk = hkdf.extract(salt, k)?;
-        let key = hkdf.expand_key_with_mech(
-            &prk,
-            b"neqo self key",
-            self.aead.p11_mech(),
-            mode.operation(),
-            usize::try_from(self.aead.key_len())?,
-        )?;
+        let key_mech = match mode {
+            Mode::Decrypt => KeyMechanism::AeadDecrypt(self.aead),
+            Mode::Encrypt => KeyMechanism::AeadEncrypt(self.aead),
+        };
+        let key = hkdf.expand_key(&prk, b"neqo self key", key_mech)?;
         let nonce_base: [u8; NONCE_LEN] = hkdf
             .expand_data(&prk, b"neqo self iv", NONCE_LEN)?
             .try_into()

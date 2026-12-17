@@ -9,6 +9,7 @@ use std::{ffi::c_void, marker::PhantomData, os::raw::c_uint, ptr, slice::Iter};
 pub use crate::nss_prelude::{SECItem, SECItemArray, SECItemType};
 use crate::{
     Res,
+    err::{Error, IntoResult},
     nss_prelude::{PRBool, SECITEM_FreeArray, SECITEM_ZfreeItem},
     null_safe_slice,
 };
@@ -48,6 +49,22 @@ impl SECItem {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.len == 0
+    }
+}
+
+/// For functions that return a `const SECItem*` that the caller doesn't own.
+///
+/// This only checks for `NULL`; the result is still a raw pointer,
+/// because nothing here can know how long the item lives.
+impl IntoResult for *const SECItem {
+    type Ok = Self;
+
+    fn into_result(self) -> Res<Self> {
+        if self.is_null() {
+            Err(Error::last_nss_error())
+        } else {
+            Ok(self)
+        }
     }
 }
 
@@ -267,15 +284,31 @@ impl<'a> SECItemBorrowed<&'a [u8]> {
     ///
     /// # Panics
     /// If the slice is so large that it is longer than a `c_uint` can handle.
+    /// Use [`try_wrap`] for inputs that might be that large.
     ///
     /// [`wrap_mut`]: Self::wrap_mut
     /// [`make_empty`]: Self::make_empty
+    /// [`try_wrap`]: Self::try_wrap
     #[must_use]
     pub const fn wrap(buf: &'a [u8]) -> Self {
         Self {
             inner: SECItem::raw(buf.as_ptr().cast_mut().cast(), buf.len()),
             phantom_data: PhantomData,
         }
+    }
+
+    /// Create a `SECItemBorrowed` wrapping a slice,
+    /// failing rather than panicking if the slice is too long.
+    ///
+    /// This is the same as [`wrap`], but suitable for untrusted inputs.
+    ///
+    /// # Errors
+    /// If the slice is longer than a `c_uint` can handle.
+    ///
+    /// [`wrap`]: Self::wrap
+    pub fn try_wrap(buf: &'a [u8]) -> Res<Self> {
+        c_uint::try_from(buf.len())?;
+        Ok(Self::wrap(buf))
     }
 
     #[deprecated(since = "0.17.0", note = "use ParamItem::wrap")]
@@ -370,6 +403,13 @@ mod tests {
         assert_eq!(item.len(), DATA.len());
         assert_eq!(unsafe { (*item.as_ptr()).data }.cast_const(), DATA.as_ptr());
         assert_eq!(item.as_void_ptr().cast_const().cast(), item.as_ptr());
+    }
+
+    #[test]
+    fn try_wrap_roundtrip() {
+        let item = SECItemBorrowed::try_wrap(DATA).unwrap();
+        assert_eq!(item.as_slice(), DATA);
+        assert_eq!(unsafe { (*item.as_ptr()).data }.cast_const(), DATA.as_ptr());
     }
 
     #[test]
