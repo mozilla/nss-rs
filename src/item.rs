@@ -218,7 +218,6 @@ impl<T: AsRef<[u8]>> SECItemBorrowed<T> {
     }
 
     #[must_use]
-    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.inner.len()
     }

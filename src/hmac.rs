@@ -11,7 +11,7 @@ use std::ptr;
 use crate::{
     Error, SymKey,
     err::IntoResult as _,
-    hash::{self, HashAlgorithm},
+    hash::HashAlgorithm,
     item::SECItemBorrowed,
     p11::{
         CK_MECHANISM_TYPE, CKA_SIGN, CKM_SHA256_HMAC, CKM_SHA384_HMAC, CKM_SHA512_HMAC,
@@ -29,20 +29,6 @@ pub enum HmacAlgorithm {
     HMAC_SHA2_256,
     HMAC_SHA2_384,
     HMAC_SHA2_512,
-}
-
-#[deprecated(since = "0.16.3", note = "use HmacAlgorithm::hash_alg instead")]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "API compatibility")]
-#[must_use]
-pub const fn hmac_alg_to_hash_alg(alg: &HmacAlgorithm) -> HashAlgorithm {
-    alg.hash_alg()
-}
-
-#[deprecated(since = "0.16.3", note = "use HmacAlgorithm::hmac_len instead")]
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "API compatibility")]
-#[must_use]
-pub const fn hmac_alg_to_hmac_len(alg: &HmacAlgorithm) -> usize {
-    alg.hmac_len()
 }
 
 /// Calculate the HMAC of `data` using a `key` as bytes.
@@ -88,8 +74,7 @@ impl HmacAlgorithm {
     /// Get the length of the hash returned by this [`HmacAlgorithm`][].
     #[must_use]
     pub const fn hmac_len(self) -> usize {
-        let hash_alg = self.hash_alg();
-        hash::hash_alg_to_hash_len(&hash_alg)
+        self.hash_alg().size()
     }
 
     /// Import key material for use with HMAC.

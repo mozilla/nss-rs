@@ -13,6 +13,7 @@ mod exp;
 #[macro_use]
 mod wrap;
 
+pub mod aescbc;
 pub mod agent;
 mod agentio;
 mod auth;
