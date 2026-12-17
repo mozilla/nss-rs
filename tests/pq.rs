@@ -10,10 +10,7 @@
     reason = "clippy in rust 1.95 doesn't respect allow-unwrap-in-tests"
 )]
 
-use nss_rs::{
-    mldsa, mlkem,
-    p11::{PK11_HashBuf, SECOidTag},
-};
+use nss_rs::{hash::HashAlgorithm, mldsa, mlkem};
 use test_fixture::fixture_init;
 
 fn hex(s: &str) -> Vec<u8> {
@@ -21,20 +18,6 @@ fn hex(s: &str) -> Vec<u8> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
         .collect()
-}
-
-fn sha3_256(data: &[u8]) -> Vec<u8> {
-    let mut out = [0u8; 32];
-    let rv = unsafe {
-        PK11_HashBuf(
-            SECOidTag::SEC_OID_SHA3_256,
-            out.as_mut_ptr(),
-            data.as_ptr(),
-            data.len().try_into().unwrap(),
-        )
-    };
-    assert_eq!(rv, 0);
-    out.to_vec()
 }
 
 // NIST ACVP ML-KEM keyGen, tcID 51 (via NSS gtests/common/testvectors/ml-kem-keygen-vectors.h).
@@ -52,7 +35,7 @@ fn mlkem1024_keygen_kat() {
     let pk = pk.key_data().unwrap();
     assert_eq!(pk.len(), 1568);
     assert_eq!(
-        sha3_256(pk),
+        HashAlgorithm::SHA3_256.digest(pk).unwrap(),
         hex("88a8fd05cd6da066d2bab105299b3ee66605bd5a803760af56a6033cb9d3b924")
     );
 }
@@ -91,7 +74,9 @@ fn mldsa87_keygen_kat() {
         .unwrap();
     let (_, pk) = mldsa::keygen_from_seed(mldsa::Variant::MlDsa87, &seed).unwrap();
     assert_eq!(
-        sha3_256(pk.key_data().unwrap()),
+        HashAlgorithm::SHA3_256
+            .digest(pk.key_data().unwrap())
+            .unwrap(),
         hex("f93ea70e0db314aa759b9c211ee6c7c5f06391d9e133e032a2217754c75e0f15")
     );
 }

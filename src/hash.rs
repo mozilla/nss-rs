@@ -22,6 +22,9 @@ pub enum HashAlgorithm {
     SHA2_256,
     SHA2_384,
     SHA2_512,
+    SHA3_256,
+    SHA3_384,
+    SHA3_512,
 }
 
 impl HashAlgorithm {
@@ -31,6 +34,9 @@ impl HashAlgorithm {
             Self::SHA2_256 => SECOidTag::SEC_OID_SHA256,
             Self::SHA2_384 => SECOidTag::SEC_OID_SHA384,
             Self::SHA2_512 => SECOidTag::SEC_OID_SHA512,
+            Self::SHA3_256 => SECOidTag::SEC_OID_SHA3_256,
+            Self::SHA3_384 => SECOidTag::SEC_OID_SHA3_384,
+            Self::SHA3_512 => SECOidTag::SEC_OID_SHA3_512,
         }
     }
 
@@ -40,6 +46,9 @@ impl HashAlgorithm {
             Self::SHA2_256 => p11::SHA256_LENGTH as usize,
             Self::SHA2_384 => p11::SHA384_LENGTH as usize,
             Self::SHA2_512 => p11::SHA512_LENGTH as usize,
+            Self::SHA3_256 => p11::SHA3_256_LENGTH as usize,
+            Self::SHA3_384 => p11::SHA3_384_LENGTH as usize,
+            Self::SHA3_512 => p11::SHA3_512_LENGTH as usize,
         }
     }
 

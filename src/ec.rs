@@ -267,12 +267,17 @@ fn sign_internal(
     Ok(sigbuf)
 }
 
-/// Pick an ECDSA mechanism, using the optionally-specified hash algorithm.
-const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
+/// Pick an ECDSA mechanism for the hash algorithm.
+///
+/// NSS has no ECDSA mechanisms with SHA-3.
+const fn ecdsa_mech(hash: HashAlgorithm) -> Res<CK_MECHANISM_TYPE> {
     match hash {
-        HashAlgorithm::SHA2_256 => CKM_ECDSA_SHA256,
-        HashAlgorithm::SHA2_384 => CKM_ECDSA_SHA384,
-        HashAlgorithm::SHA2_512 => CKM_ECDSA_SHA512,
+        HashAlgorithm::SHA2_256 => Ok(CKM_ECDSA_SHA256),
+        HashAlgorithm::SHA2_384 => Ok(CKM_ECDSA_SHA384),
+        HashAlgorithm::SHA2_512 => Ok(CKM_ECDSA_SHA512),
+        HashAlgorithm::SHA3_256 | HashAlgorithm::SHA3_384 | HashAlgorithm::SHA3_512 => {
+            Err(Error::InvalidInput)
+        }
     }
 }
 
@@ -281,7 +286,7 @@ const fn ecdsa_mech(hash: HashAlgorithm) -> CK_MECHANISM_TYPE {
 /// This signs a hash over the input with the chosen hash,
 /// then generates a signature.
 pub fn sign_ecdsa(secret_key: &PrivateKey, hash: HashAlgorithm, data: &[u8]) -> Res<Vec<u8>> {
-    sign_internal(secret_key, data, ecdsa_mech(hash))
+    sign_internal(secret_key, data, ecdsa_mech(hash)?)
 }
 
 /// Generate an ECDSA signature without hashing.
@@ -335,7 +340,7 @@ pub fn verify_ecdsa(
     data: &[u8],
     signature: &[u8],
 ) -> Res<bool> {
-    verify_internal(public_key, data, signature, ecdsa_mech(hash))
+    verify_internal(public_key, data, signature, ecdsa_mech(hash)?)
 }
 
 /// Validate an ECDSA digest signature.

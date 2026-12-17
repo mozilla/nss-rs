@@ -257,6 +257,9 @@ fn ecdsa_check(curve: Curve, expected_len: usize) {
         longer.push(0);
         assert!(!verify_ecdsa(&a.public, hash, DATA, &longer).unwrap());
     }
+
+    // NSS has no ECDSA with SHA-3.
+    assert!(sign_ecdsa(&a.private, HashAlgorithm::SHA3_256, DATA).is_err());
 }
 
 #[test]
