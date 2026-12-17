@@ -222,6 +222,7 @@ pub fn expand_label(
     SymKey::from_ptr(secret)
 }
 
+#[derive(Clone, Copy)]
 pub struct Hkdf {
     kdf: HkdfAlgorithm,
 }
