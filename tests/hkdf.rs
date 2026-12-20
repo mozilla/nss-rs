@@ -10,7 +10,7 @@ use nss_rs::{
         Cipher, TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384, TLS_CHACHA20_POLY1305_SHA256,
         TLS_VERSION_1_3,
     },
-    hkdf,
+    hkdf::{self, Hkdf, HkdfAlgorithm, KeyMechanism},
 };
 use test_fixture::fixture_init;
 
@@ -169,4 +169,126 @@ fn unsupported_version() {
 fn unsupported_cipher() {
     fixture_init();
     assert!(hkdf::generate_key(TLS_VERSION_1_3, 0xFFFF).is_err());
+}
+
+/// Decodes a hex string, for the test vectors below.
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("valid hex"))
+        .collect()
+}
+
+/// Runs the generic HKDF (RFC 5869) extract and expand steps and checks the
+/// pseudorandom key and the output keying material.
+fn rfc5869(kdf: HkdfAlgorithm, ikm: &[u8], salt: &[u8], info: &[u8], prk: &str, okm: &str) {
+    fixture_init();
+    let hkdf = Hkdf::new(kdf);
+    let ikm = hkdf.import_secret(ikm).expect("import IKM");
+    let actual_prk = hkdf.extract(salt, &ikm).expect("HKDF-Extract");
+    assert_eq!(actual_prk.key_data().expect("PRK bytes"), hex(prk));
+    let okm = hex(okm);
+    let actual_okm = hkdf
+        .expand_data(&actual_prk, info, okm.len())
+        .expect("HKDF-Expand");
+    assert_eq!(actual_okm, okm);
+}
+
+const RFC5869_IKM: &[u8] = &[0x0b; 22];
+const RFC5869_SALT: &[u8] = &[
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c,
+];
+const RFC5869_INFO: &[u8] = &[0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9];
+
+/// RFC 5869, Appendix A.1.
+#[test]
+fn rfc5869_sha256_basic() {
+    rfc5869(
+        HkdfAlgorithm::HKDF_SHA2_256,
+        RFC5869_IKM,
+        RFC5869_SALT,
+        RFC5869_INFO,
+        "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+        "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    );
+}
+
+/// RFC 5869, Appendix A.3: an empty salt and empty info.
+#[test]
+fn rfc5869_sha256_empty_salt_and_info() {
+    rfc5869(
+        HkdfAlgorithm::HKDF_SHA2_256,
+        RFC5869_IKM,
+        &[],
+        &[],
+        "19ef24a32c717b167f33a91d6f648bdf96596776afdb6377ac434c1c293ccb04",
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8",
+    );
+}
+
+/// The inputs of RFC 5869, Appendix A.1 with SHA-384. The expected values were
+/// computed with Python's `hmac` module.
+#[test]
+fn rfc5869_inputs_sha384() {
+    rfc5869(
+        HkdfAlgorithm::HKDF_SHA2_384,
+        RFC5869_IKM,
+        RFC5869_SALT,
+        RFC5869_INFO,
+        "704b39990779ce1dc548052c7dc39f303570dd13fb39f7acc564680bef80e8dec70ee9a7e1f3e293ef68eceb072a5ade",
+        "9b5097a86038b805309076a44b3a9f38063e25b516dcbf369f394cfab43685f748b6457763e4f0204fc5",
+    );
+}
+
+/// The inputs of RFC 5869, Appendix A.1 with SHA-512. The expected values were
+/// computed with Python's `hmac` module.
+#[test]
+fn rfc5869_inputs_sha512() {
+    rfc5869(
+        HkdfAlgorithm::HKDF_SHA2_512,
+        RFC5869_IKM,
+        RFC5869_SALT,
+        RFC5869_INFO,
+        "665799823737ded04a88e47e54a5890bb2c3d247c7a4254a8e61350723590a26c36238127d8661b88cf80ef802d57e2f7cebcf1e00e083848be19929c61b4237",
+        "832390086cda71fb47625bb5ceb168e4c8e26a1a16ed34d9fc7fe92c1481579338da362cb8d9f925d7cb",
+    );
+}
+
+/// HKDF-Expand can produce at most 255 blocks of output (RFC 5869, Section 2.3).
+#[test]
+fn expand_data_too_long() {
+    fixture_init();
+    let hkdf = Hkdf::new(HkdfAlgorithm::HKDF_SHA2_256);
+    let ikm = hkdf.import_secret(RFC5869_IKM).expect("import IKM");
+    let prk = hkdf.extract(RFC5869_SALT, &ikm).expect("HKDF-Extract");
+    assert_eq!(
+        hkdf.expand_data(&prk, RFC5869_INFO, 255 * 32)
+            .expect("255 blocks is the limit")
+            .len(),
+        255 * 32
+    );
+    assert!(hkdf.expand_data(&prk, RFC5869_INFO, 255 * 32 + 1).is_err());
+}
+
+/// A key from `expand_key` holds the same bytes that `expand_data` derives
+/// with the hash length.
+#[test]
+fn expand_key_matches_expand_data() {
+    fixture_init();
+    for (kdf, hash_len) in [
+        (HkdfAlgorithm::HKDF_SHA2_256, 32),
+        (HkdfAlgorithm::HKDF_SHA2_384, 48),
+        (HkdfAlgorithm::HKDF_SHA2_512, 64),
+    ] {
+        let hkdf = Hkdf::new(kdf);
+        let ikm = hkdf.import_secret(RFC5869_IKM).expect("import IKM");
+        let prk = hkdf.extract(RFC5869_SALT, &ikm).expect("HKDF-Extract");
+        let key = hkdf
+            .expand_key(&prk, RFC5869_INFO, KeyMechanism::Hkdf)
+            .expect("HKDF-Expand into a key");
+        let data = hkdf
+            .expand_data(&prk, RFC5869_INFO, hash_len)
+            .expect("HKDF-Expand into data");
+        assert_eq!(key.key_data().expect("key bytes"), data);
+    }
 }
