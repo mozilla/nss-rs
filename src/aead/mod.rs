@@ -298,10 +298,22 @@ impl Aead {
         })
     }
 
+    /// Returns `Error::InvalidState` unless this `Aead` was made for `mode`.
+    fn check_mode(&self, mode: Mode) -> Result<(), Error> {
+        if self.mode == mode {
+            Ok(())
+        } else {
+            Err(Error::InvalidState)
+        }
+    }
+
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` if this `Aead` was made for decryption.
     pub fn encrypt(&mut self, aad: &[u8], pt: &[u8]) -> Result<Vec<u8>, Error> {
         crate::init()?;
 
-        assert_eq!(self.mode, Mode::Encrypt);
+        self.check_mode(Mode::Encrypt)?;
         // A copy for the nonce generator to write into.  But we don't use the value.
         let mut nonce = self.nonce_base;
         let mut ct = vec![0; pt.len() + TAG_LEN]; // Tag is written directly into the tail.
@@ -337,6 +349,10 @@ impl Aead {
     /// the trailing 8 bytes. The NSS PKCS#11 context's internal counter is
     /// not used (`CKG_NO_GENERATE`). The caller must never reuse
     /// `(nonce_base, seq)` with the same key.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` if this `Aead` was made for decryption.
     pub fn encrypt_with_seq(
         &mut self,
         aad: &[u8],
@@ -345,7 +361,7 @@ impl Aead {
     ) -> Result<Vec<u8>, Error> {
         crate::init()?;
 
-        assert_eq!(self.mode, Mode::Encrypt);
+        self.check_mode(Mode::Encrypt)?;
         let mut nonce = xor_nonce(&self.nonce_base, seq);
         let mut ct = vec![0; pt.len() + TAG_LEN]; // Tag is written directly into the tail.
         let mut ct_len: c_int = 0;
@@ -375,6 +391,10 @@ impl Aead {
         Ok(ct)
     }
 
+    /// # Errors
+    ///
+    /// Returns `Error::InvalidState` if this `Aead` was made for encryption,
+    /// and `Error::AeadTruncated` if `ct` is shorter than the tag.
     pub fn decrypt(
         &mut self,
         aad: &[u8],
@@ -383,7 +403,7 @@ impl Aead {
     ) -> Result<Vec<u8>, Error> {
         crate::init()?;
 
-        assert_eq!(self.mode, Mode::Decrypt);
+        self.check_mode(Mode::Decrypt)?;
         let mut nonce = xor_nonce(&self.nonce_base, seq);
         let mut pt = vec![0; ct.len()]; // NSS needs more space than it uses for plaintext.
         let mut pt_len: c_int = 0;
@@ -417,7 +437,10 @@ impl Aead {
 mod test {
     use test_fixture::fixture_init;
 
-    use crate::aead::{Aead, AeadAlgorithms, Mode, NONCE_LEN, SequenceNumber};
+    use crate::{
+        aead::{Aead, AeadAlgorithms, Mode, NONCE_LEN, SequenceNumber},
+        err::Error,
+    };
 
     /// Check that the first invocation of encryption matches expected values.
     /// Also check decryption of the same.
@@ -447,6 +470,27 @@ mod test {
         let mut tampered = ct.to_vec();
         *tampered.last_mut().unwrap() ^= 0xff;
         assert!(dec.decrypt(aad, 0, &tampered).is_err());
+    }
+
+    /// Using an `Aead` in the wrong direction is an error, not a panic.
+    #[test]
+    fn wrong_mode() {
+        fixture_init();
+        let algorithm = AeadAlgorithms::Aes128Gcm;
+        let k = Aead::import_key(algorithm, &[0; 16]).unwrap();
+        let nonce = [0; NONCE_LEN];
+
+        let mut enc = Aead::new(Mode::Encrypt, algorithm, &k, nonce).unwrap();
+        let ct = enc.encrypt(b"aad", b"pt").unwrap();
+        assert_eq!(enc.decrypt(b"aad", 0, &ct), Err(Error::InvalidState));
+
+        let mut dec = Aead::new(Mode::Decrypt, algorithm, &k, nonce).unwrap();
+        assert_eq!(dec.encrypt(b"aad", b"pt"), Err(Error::InvalidState));
+        assert_eq!(
+            dec.encrypt_with_seq(b"aad", 0, b"pt"),
+            Err(Error::InvalidState)
+        );
+        assert_eq!(dec.decrypt(b"aad", 0, &ct).unwrap(), b"pt");
     }
 
     fn decrypt(
