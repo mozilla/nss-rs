@@ -12,22 +12,27 @@
 /// Named "scoped" because that is what NSS calls its `unique_ptr` typedefs.
 ///
 /// The wrapper owns what it points to, so making one from a raw pointer is
-/// unsafe. Otherwise, safe code could release the same object twice:
+/// unsafe. The caller has to ensure that nothing else will release the object.
+/// This example gets that wrong:
 ///
-/// ```compile_fail,E0133
-/// use nss_rs::{PublicKey, ec::{Curve, ecdh_keygen}};
+/// ```no_run
+/// use nss_rs::{
+///     PublicKey,
+///     ec::{Curve, ecdh_keygen},
+/// };
 ///
 /// let a = ecdh_keygen(Curve::X25519).unwrap().public;
-/// let b = PublicKey::from_ptr(*a).unwrap();
+/// let b = unsafe { PublicKey::from_ptr(*a) }.unwrap();
+/// // bug: Dropping `a` and `b` will free the `PublicKey` twice.
 /// ```
 ///
-/// For the same reason, these pointers do not implement `IntoResult`:
+/// `IntoResult` is safe, so it is not implemented for these pointers:
 ///
 /// ```compile_fail,E0599
 /// use nss_rs::{IntoResult as _, ec::{Curve, ecdh_keygen}};
 ///
 /// let a = ecdh_keygen(Curve::X25519).unwrap().public;
-/// let b = (*a).into_result().unwrap();
+/// let b = (*a).into_result().unwrap();  // <-- not implemented
 /// ```
 #[macro_export]
 macro_rules! scoped_ptr {
