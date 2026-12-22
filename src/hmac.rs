@@ -14,7 +14,7 @@ use crate::{
     hash::HashAlgorithm,
     item::SECItemBorrowed,
     p11::{
-        CK_MECHANISM_TYPE, CKA_SIGN, CKM_SHA256_HMAC, CKM_SHA384_HMAC, CKM_SHA512_HMAC,
+        CK_MECHANISM_TYPE, CKA_SIGN, CKM_SHA256_HMAC, CKM_SHA384_HMAC, CKM_SHA512_HMAC, Context,
         PK11_CreateContextBySymKey, PK11_DigestFinal, PK11_DigestOp, PK11_ImportSymKey, PK11Origin,
         SECOidTag, Slot,
     },
@@ -82,18 +82,16 @@ impl HmacAlgorithm {
         crate::init()?;
 
         let slot = Slot::internal()?;
-        let sym_key = unsafe {
-            PK11_ImportSymKey(
+        unsafe {
+            SymKey::from_ptr(PK11_ImportSymKey(
                 *slot,
                 self.ckm(),
                 PK11Origin::PK11_OriginUnwrap,
                 CKA_SIGN,
                 SECItemBorrowed::wrap(key).as_ptr().cast_mut(), // ! const_cast
                 ptr::null_mut(),
-            )
+            ))
         }
-        .into_result()?;
-        Ok(sym_key)
     }
 
     /// Calculate the HMAC of `data` using a `key` as [`SymKey`][].
@@ -103,9 +101,14 @@ impl HmacAlgorithm {
         let data_len = u32::try_from(data.len())?;
 
         let param = SECItemBorrowed::make_empty();
-        let context =
-            unsafe { PK11_CreateContextBySymKey(self.ckm(), CKA_SIGN, **key, param.as_ptr()) }
-                .into_result()?;
+        let context = unsafe {
+            Context::from_ptr(PK11_CreateContextBySymKey(
+                self.ckm(),
+                CKA_SIGN,
+                **key,
+                param.as_ptr(),
+            ))
+        }?;
 
         unsafe { PK11_DigestOp(*context, data.as_ptr(), data_len) }.into_result()?;
 

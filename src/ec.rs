@@ -22,7 +22,7 @@ use crate::{
         PK11_ATTR_SESSION, PK11_ExportDERPrivateKeyInfo, PK11_GenerateKeyPairWithOpFlags,
         PK11_ImportDERPrivateKeyInfoAndReturnKey, PK11_ImportPublicKey, PK11_PubDeriveWithKDF,
         PK11_ReadRawAttribute, PK11ObjectType::PK11_TypePrivKey,
-        SECKEY_DecodeDERSubjectPublicKeyInfo, SECOidTag, Slot,
+        SECKEY_DecodeDERSubjectPublicKeyInfo, SECOidTag, Slot, SubjectPublicKeyInfo, SymKey,
     },
     ssl::PRBool,
 };
@@ -123,8 +123,8 @@ fn ec_keygen(curve: Curve, flags: CK_FLAGS, sensitive: bool) -> Res<Keypair> {
     assert_eq!(secret_ptr.is_null(), public_ptr.is_null());
 
     Ok(Keypair {
-        public: PublicKey::from_ptr(public_ptr)?,
-        private: PrivateKey::from_ptr(secret_ptr)?,
+        public: unsafe { PublicKey::from_ptr(public_ptr) }?,
+        private: unsafe { PrivateKey::from_ptr(secret_ptr) }?,
     })
 }
 
@@ -197,8 +197,8 @@ pub fn eddsa_keygen_extractable(curve: Curve) -> Res<Keypair> {
 
 pub fn export_pkcs8(key: &PrivateKey) -> Res<Vec<u8>> {
     init()?;
-    let sk: ScopedSECItem =
-        unsafe { PK11_ExportDERPrivateKeyInfo(**key, ptr::null_mut()) }.into_result()?;
+    let sk =
+        unsafe { ScopedSECItem::from_ptr(PK11_ExportDERPrivateKeyInfo(**key, ptr::null_mut())) }?;
     Ok(sk.into_vec())
 }
 
@@ -208,9 +208,11 @@ pub fn import_spki(spki: &[u8]) -> Res<PublicKey> {
     let spki_item_ptr = spki_item.as_ptr();
     let slot = Slot::internal()?;
     unsafe {
-        let spki = SECKEY_DecodeDERSubjectPublicKeyInfo(spki_item_ptr).into_result()?;
-        let pk: PublicKey = p11::SECKEY_ExtractPublicKey(spki.as_mut().ok_or(Error::InvalidInput)?)
-            .into_result()?;
+        let spki =
+            SubjectPublicKeyInfo::from_ptr(SECKEY_DecodeDERSubjectPublicKeyInfo(spki_item_ptr))?;
+        let pk = PublicKey::from_ptr(p11::SECKEY_ExtractPublicKey(
+            spki.as_mut().ok_or(Error::InvalidInput)?,
+        ))?;
 
         let handle = PK11_ImportPublicKey(*slot, *pk, PRBool::from(false));
         if handle == CK_INVALID_HANDLE {
@@ -245,7 +247,7 @@ pub fn import_pkcs8(pki: &[u8]) -> Res<PrivateKey> {
         )
     })?;
 
-    PrivateKey::from_ptr(pk_ptr)
+    unsafe { PrivateKey::from_ptr(pk_ptr) }
 }
 
 pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
@@ -259,13 +261,13 @@ pub fn export_raw(key: &PrivateKey) -> Res<Vec<u8>> {
 
 pub fn convert_to_public(sk: &PrivateKey) -> Res<PublicKey> {
     init()?;
-    unsafe { p11::SECKEY_ConvertToPublicKey(**sk) }.into_result()
+    unsafe { PublicKey::from_ptr(p11::SECKEY_ConvertToPublicKey(**sk)) }
 }
 
 pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
     init()?;
     let sym_key = unsafe {
-        PK11_PubDeriveWithKDF(
+        SymKey::from_ptr(PK11_PubDeriveWithKDF(
             **sk,
             **pk,
             0,
@@ -278,9 +280,8 @@ pub fn ecdh(sk: &PrivateKey, pk: &PublicKey) -> Res<Vec<u8>> {
             CKD_NULL,
             ptr::null_mut(),
             ptr::null_mut(),
-        )
-        .into_result()?
-    };
+        ))
+    }?;
 
     let key = sym_key.key_data()?;
     Ok(key.to_vec())

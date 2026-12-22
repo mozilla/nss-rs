@@ -1302,11 +1302,11 @@ pub struct Server {
 
 fn load_cert_and_key(name: &str) -> Res<(p11::Certificate, PrivateKey)> {
     let c = CString::new(name)?;
-    let cert = p11::Certificate::from_ptr(unsafe {
-        p11::PK11_FindCertFromNickname(c.as_ptr(), null_mut())
-    })
+    let cert = unsafe {
+        p11::Certificate::from_ptr(p11::PK11_FindCertFromNickname(c.as_ptr(), null_mut()))
+    }
     .map_err(|_| Error::CertificateLoading)?;
-    let key = PrivateKey::from_ptr(unsafe { p11::PK11_FindKeyByAnyCert(*cert, null_mut()) })
+    let key = unsafe { PrivateKey::from_ptr(p11::PK11_FindKeyByAnyCert(*cert, null_mut())) }
         .map_err(|_| Error::CertificateLoading)?;
     Ok((cert, key))
 }

@@ -42,7 +42,7 @@ impl Unpadded {
                 null_mut(),
             )
         };
-        Ok(Self(SymKey::from_ptr(ptr)?))
+        Ok(Self(unsafe { SymKey::from_ptr(ptr) }?))
     }
 
     fn sanitize(iv: Option<&[u8]>, data_len: usize) -> Res<(SECItemBorrowed<&[u8]>, c_uint)> {

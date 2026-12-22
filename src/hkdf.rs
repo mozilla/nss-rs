@@ -144,7 +144,7 @@ pub fn import_key(version: Version, buf: &[u8]) -> Res<SymKey> {
             null_mut(),
         )
     };
-    SymKey::from_ptr(key_ptr)
+    unsafe { SymKey::from_ptr(key_ptr) }
 }
 
 /// Extract a PRK from the given salt and IKM using the algorithm defined in RFC 5869.
@@ -161,7 +161,7 @@ pub fn extract(
     let mut prk: *mut PK11SymKey = null_mut();
     let salt_ptr: *mut PK11SymKey = salt.map_or(null_mut(), |s| **s);
     unsafe { SSL_HkdfExtract(version, cipher, salt_ptr, **ikm, &raw mut prk) }?;
-    SymKey::from_ptr(prk)
+    unsafe { SymKey::from_ptr(prk) }
 }
 
 /// Expand a PRK using the HKDF-Expand-Label function defined in RFC 8446.
@@ -193,7 +193,7 @@ pub fn expand_label(
             &raw mut secret,
         )
     }?;
-    SymKey::from_ptr(secret)
+    unsafe { SymKey::from_ptr(secret) }
 }
 
 pub struct Hkdf {
@@ -223,7 +223,7 @@ impl Hkdf {
                 null_mut(),
             )
         };
-        SymKey::from_ptr(ptr)
+        unsafe { SymKey::from_ptr(ptr) }
     }
 
     pub(crate) fn generate_secret(&self) -> Res<SymKey> {
@@ -269,7 +269,7 @@ impl Hkdf {
             )
         };
 
-        SymKey::from_ptr(prk)
+        unsafe { SymKey::from_ptr(prk) }
     }
 
     // NB: `info` must outlive the returned value.
@@ -315,7 +315,7 @@ impl Hkdf {
                 c_int::try_from(len)?,
             )
         };
-        SymKey::from_ptr(okm)
+        unsafe { SymKey::from_ptr(okm) }
     }
 
     pub fn expand_data(&self, prk: &SymKey, info: &[u8], len: usize) -> Res<Vec<u8>> {
@@ -333,7 +333,7 @@ impl Hkdf {
                 c_int::try_from(len)?,
             )
         };
-        let k = SymKey::from_ptr(ptr)?;
+        let k = unsafe { SymKey::from_ptr(ptr) }?;
         Ok(Vec::from(k.key_data()?))
     }
 }

@@ -41,7 +41,7 @@ fn peer_certificate_chain(fd: *mut PRFileDesc) -> Option<ScopedSECItemArray> {
     let mut chain_ptr: *mut SECItemArray = null_mut();
     let rv = unsafe { SSL_PeerCertificateChainDER(fd, &raw mut chain_ptr) };
     if rv.is_ok() {
-        ScopedSECItemArray::from_ptr(chain_ptr).ok()
+        unsafe { ScopedSECItemArray::from_ptr(chain_ptr) }.ok()
     } else {
         None
     }

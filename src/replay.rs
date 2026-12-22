@@ -68,7 +68,7 @@ impl AntiReplay {
         }?;
 
         Ok(Self {
-            ctx: AntiReplayContext::from_ptr(ctx)?,
+            ctx: unsafe { AntiReplayContext::from_ptr(ctx) }?,
         })
     }
 

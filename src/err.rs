@@ -169,9 +169,11 @@ pub trait IntoResult {
     /// The `Ok` type for the result.
     type Ok;
 
-    /// Unsafe in our implementors because they take a pointer and have no way
-    /// to ensure that the pointer is valid. An invalid pointer could cause UB
-    /// in `impl Drop for Scoped`.
+    /// Turn a value that NSS uses to signal success or failure into a `Result`.
+    ///
+    /// This is safe, so an implementation for a pointer type can only check for
+    /// null. It cannot dereference the pointer or take ownership of its target.
+    /// Use the unsafe `from_ptr` on `scoped_ptr!` types to take ownership.
     fn into_result(self) -> Result<Self::Ok, Error>;
 }
 
@@ -184,7 +186,7 @@ pub fn into_result<P>(ptr: *mut P) -> Result<*mut P, Error> {
 }
 
 // This can be used to implement `IntoResult` for pointer types that do not make
-// sense as smart pointers. For smart pointers use `scoped_ptr!`.
+// sense as smart pointers. For smart pointers use `scoped_ptr!` and `from_ptr`.
 macro_rules! impl_into_result {
     ($pointer:ty) => {
         impl $crate::err::IntoResult for *mut $pointer {

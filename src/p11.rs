@@ -216,7 +216,7 @@ impl Slot {
         if ptr.is_null() {
             None
         } else {
-            SymKey::from_ptr(ptr).ok()
+            unsafe { SymKey::from_ptr(ptr) }.ok()
         }
     }
 
@@ -266,6 +266,8 @@ pub fn all_token_slots(mechanism: CK_MECHANISM_TYPE) -> Vec<Slot> {
             let slot_ptr = (*elem).slot;
             if !slot_ptr.is_null() {
                 PK11_ReferenceSlot(slot_ptr);
+                // SAFETY: the list owns its own reference to the slot; we own the
+                // one just taken.
                 if let Ok(slot) = Slot::from_ptr(slot_ptr) {
                     result.push(slot);
                 }
@@ -488,7 +490,7 @@ mod test {
     #[test]
     fn null_pointer_error() {
         fixture_init();
-        assert!(PublicKey::from_ptr(null_mut()).is_err());
-        assert!(PrivateKey::from_ptr(null_mut()).is_err());
+        assert!(unsafe { PublicKey::from_ptr(null_mut()) }.is_err());
+        assert!(unsafe { PrivateKey::from_ptr(null_mut()) }.is_err());
     }
 }

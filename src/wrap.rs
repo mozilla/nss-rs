@@ -10,6 +10,25 @@
 /// `PK11SymKey` is internally reference counted so its pointer is like an `Arc`.)
 ///
 /// Named "scoped" because that is what NSS calls its `unique_ptr` typedefs.
+///
+/// The wrapper owns what it points to, so making one from a raw pointer is
+/// unsafe. Otherwise, safe code could release the same object twice:
+///
+/// ```compile_fail,E0133
+/// use nss_rs::{PublicKey, ec::{Curve, ecdh_keygen}};
+///
+/// let a = ecdh_keygen(Curve::X25519).unwrap().public;
+/// let b = PublicKey::from_ptr(*a).unwrap();
+/// ```
+///
+/// For the same reason, these pointers do not implement `IntoResult`:
+///
+/// ```compile_fail,E0599
+/// use nss_rs::{IntoResult as _, ec::{Curve, ecdh_keygen}};
+///
+/// let a = ecdh_keygen(Curve::X25519).unwrap().public;
+/// let b = (*a).into_result().unwrap();
+/// ```
 #[macro_export]
 macro_rules! scoped_ptr {
     ($name:ident, $target:ty, $dtor:path) => {
@@ -20,19 +39,19 @@ macro_rules! scoped_ptr {
         impl $name {
             /// Create a new instance of `$name` from a pointer.
             ///
+            /// This takes ownership of the object, or of one reference if the
+            /// object is reference counted. It is released on drop.
+            ///
             /// # Errors
             /// When passed a null pointer generates an error.
-            pub fn from_ptr(raw: *mut $target) -> Result<Self, $crate::err::Error> {
+            ///
+            /// # Safety
+            /// `raw` must either be null or point to a valid object. The caller
+            /// must own that object (or a reference to it) and must not release
+            /// it, or pass it to `from_ptr` again, after this call.
+            pub unsafe fn from_ptr(raw: *mut $target) -> Result<Self, $crate::err::Error> {
                 let ptr = $crate::err::into_result(raw)?;
                 Ok(Self { ptr })
-            }
-        }
-
-        impl $crate::err::IntoResult for *mut $target {
-            type Ok = $name;
-
-            fn into_result(self) -> Result<Self::Ok, $crate::err::Error> {
-                $name::from_ptr(self)
             }
         }
 
