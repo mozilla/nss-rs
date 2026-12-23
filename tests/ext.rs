@@ -353,7 +353,8 @@ fn assert_callback_error(res: Res<RecordList>) {
     let Err(Error::Nss { name, .. }) = res else {
         panic!("expected SEC_ERROR_APPLICATION_CALLBACK_ERROR, got {res:?}");
     };
-    assert_eq!(name, "SEC_ERROR_APPLICATION_CALLBACK_ERROR");
+    // Note: remove SEC_ERROR_LIBRARY_FAILURE when NSS 1.36 lands.
+    assert!(name == "SEC_ERROR_APPLICATION_CALLBACK_ERROR" || name == "SEC_ERROR_LIBRARY_FAILURE");
 }
 
 fn assert_extension_length_rejected(report: fn(usize) -> usize) {
