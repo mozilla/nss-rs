@@ -212,7 +212,7 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AeadAlgorithms {
     Aes128Gcm,
     Aes256Gcm,
@@ -221,6 +221,7 @@ pub enum AeadAlgorithms {
 
 impl AeadAlgorithms {
     #[must_use]
+    #[deprecated(since = "0.17.0", note = "intended for internal use only")]
     pub const fn key_len(self) -> c_uint {
         match self {
             Self::Aes128Gcm => 16,
@@ -228,8 +229,38 @@ impl AeadAlgorithms {
         }
     }
 
+    /// The length of an AEAD key (`Nk`).
     #[must_use]
+    pub const fn n_k(self) -> usize {
+        match self {
+            Self::Aes128Gcm => 16,
+            Self::Aes256Gcm | Self::ChaCha20Poly1305 => 32,
+        }
+    }
+
+    /// The length of an AEAD nonce (`Nn`).
+    #[must_use]
+    #[expect(clippy::unused_self, reason = "All current values are the same")]
+    pub const fn n_n(self) -> usize {
+        12
+    }
+
+    /// The length of an AEAD authentication tag (`Nt`).
+    ///
+    /// A ciphertext is this much longer than its plaintext.
+    #[must_use]
+    #[expect(clippy::unused_self, reason = "same value no matter what; for now")]
+    pub const fn n_t(self) -> usize {
+        16
+    }
+
+    #[must_use]
+    #[deprecated(since = "0.17.0", note = "intended for internal use only")]
     pub const fn p11_mech(self) -> CK_MECHANISM_TYPE {
+        self.mech()
+    }
+
+    pub(crate) const fn mech(self) -> CK_MECHANISM_TYPE {
         match self {
             Self::Aes128Gcm | Self::Aes256Gcm => CKM_AES_GCM,
             Self::ChaCha20Poly1305 => CKM_CHACHA20_POLY1305,
@@ -263,7 +294,7 @@ impl Aead {
         let ptr = unsafe {
             PK11_ImportSymKeyWithFlags(
                 *slot,
-                algorithm.p11_mech(),
+                algorithm.mech(),
                 PK11_OriginUnwrap,
                 CKA_FLAGS_ONLY,
                 key_item.as_ptr().cast_mut(), // const_cast!
@@ -285,7 +316,7 @@ impl Aead {
 
         let ptr = unsafe {
             PK11_CreateContextBySymKey(
-                algorithm.p11_mech(),
+                algorithm.mech(),
                 mode.p11mode(),
                 **key,
                 SECItemBorrowed::wrap(&nonce_base[..]).as_ptr(),

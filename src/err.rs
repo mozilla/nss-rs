@@ -101,6 +101,8 @@ pub enum Error {
     String,
     #[error("Time travel detected")]
     TimeTravel,
+    #[error("Unknown or unsupported identifier")]
+    UnknownIdentifier,
     #[error("Unsupported cipher")]
     UnsupportedCipher,
     #[error("Unsupported curve")]
