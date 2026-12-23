@@ -16,10 +16,7 @@
 /// This example gets that wrong:
 ///
 /// ```no_run
-/// use nss_rs::{
-///     PublicKey,
-///     ec::{Curve, ecdh_keygen},
-/// };
+/// use nss_rs::{PublicKey, ec::{Curve, ecdh_keygen}};
 ///
 /// let a = ecdh_keygen(Curve::X25519).unwrap().public;
 /// let b = unsafe { PublicKey::from_ptr(*a) }.unwrap();
