@@ -8,7 +8,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use handshake::forward_records;
 use nss_rs::{
-    AuthenticationStatus, Client, Error, HandshakeState, Server,
+    AuthenticationStatus, Client, Error, HandshakeState, RecordList, Res, Server,
     constants::{
         HandshakeMessage, TLS_ALERT_DECODE_ERROR, TLS_ALERT_ECH_REQUIRED,
         TLS_ALERT_ILLEGAL_PARAMETER, TLS_ALERT_UNSUPPORTED_EXTENSION, TLS_HS_CLIENT_HELLO,
@@ -349,14 +349,16 @@ fn extension_overreported_length_sends_zeros() {
     assert!(ch.windows(ext.len()).any(|w| w == ext));
 }
 
-fn assert_extension_length_rejected(report: fn(usize) -> usize) {
-    let (mut client, _) = client_with_length_handler(report);
-
-    let res = client.handshake_raw(now(), None);
+fn assert_callback_error(res: Res<RecordList>) {
     let Err(Error::Nss { name, .. }) = res else {
         panic!("expected SEC_ERROR_APPLICATION_CALLBACK_ERROR, got {res:?}");
     };
     assert_eq!(name, "SEC_ERROR_APPLICATION_CALLBACK_ERROR");
+}
+
+fn assert_extension_length_rejected(report: fn(usize) -> usize) {
+    let (mut client, _) = client_with_length_handler(report);
+    assert_callback_error(client.handshake_raw(now(), None));
 }
 
 #[test]
@@ -367,4 +369,92 @@ fn extension_length_past_buffer_fails_handshake() {
 #[test]
 fn extension_length_overflow_fails_handshake() {
     assert_extension_length_rejected(|_| usize::MAX);
+}
+
+/// Reports an overflow for one message, regardless of how much space there is.
+struct OverflowExtensionHandler {
+    msg: HandshakeMessage,
+    ch_outer: bool,
+}
+
+impl ExtensionHandler for OverflowExtensionHandler {
+    fn write(
+        &mut self,
+        msg: HandshakeMessage,
+        ch_outer: bool,
+        _d: &mut [u8],
+    ) -> ExtensionWriterResult {
+        if (msg, ch_outer) == (self.msg, self.ch_outer) {
+            ExtensionWriterResult::Overflow
+        } else {
+            ExtensionWriterResult::Write(0)
+        }
+    }
+}
+
+#[test]
+fn extension_overflow_client_hello() {
+    fixture_init();
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let handler = OverflowExtensionHandler {
+        msg: TLS_HS_CLIENT_HELLO,
+        ch_outer: false,
+    };
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(handler)))
+        .expect("client handler installed");
+
+    assert_callback_error(client.handshake_raw(now(), None));
+}
+
+#[test]
+fn extension_overflow_encrypted_extensions() {
+    fixture_init();
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(NoopExtensionHandler)))
+        .expect("client handler installed");
+    let handler = OverflowExtensionHandler {
+        msg: TLS_HS_ENCRYPTED_EXTENSIONS,
+        ch_outer: false,
+    };
+    server
+        .extension_handler(0xffff, Rc::new(RefCell::new(handler)))
+        .expect("server handler installed");
+
+    let client_hello = client.handshake_raw(now(), None).expect("send ClientHello");
+    assert_callback_error(forward_records(now(), &mut server, client_hello));
+}
+
+fn assert_ech_overflow_rejected(ch_outer: bool) {
+    fixture_init();
+    let (sk, pk) = generate_ech_keys().expect("ECH keygen works");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    server
+        .enable_ech(ECH_CONFIG_ID, ECH_PUBLIC_NAME, &sk, &pk)
+        .expect("ECH server setup works");
+    let mut client = Client::new("server.example", true).expect("should create client");
+    client
+        .enable_ech(server.ech_config())
+        .expect("ECH client setup works");
+    let handler = OverflowExtensionHandler {
+        msg: TLS_HS_CLIENT_HELLO,
+        ch_outer,
+    };
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(handler)))
+        .expect("client handler installed");
+
+    assert_callback_error(client.handshake_raw(now(), None));
+}
+
+#[test]
+fn extension_overflow_ech_outer() {
+    assert_ech_overflow_rejected(true);
+}
+
+#[test]
+fn extension_overflow_ech_inner() {
+    assert_ech_overflow_rejected(false);
 }

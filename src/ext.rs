@@ -50,7 +50,12 @@ experimental_api! {
 }
 
 pub enum ExtensionWriterResult {
+    /// Extension data of the identified size was written.
     Write(usize),
+    /// Extension data did not fit in the available space.
+    /// This causes the handshake to fail.
+    Overflow,
+    /// No extension is needed in this case.
     Skip,
 }
 
@@ -66,8 +71,11 @@ pub trait ExtensionHandler {
     /// the default implementation writes a zero-length extension
     /// to both the `ClientHello` and `EncryptedExtensions` message.
     ///
-    /// The buffer is zeroed before each call.  Returning a length larger
-    /// than the buffer fails the handshake.
+    /// The buffer is zeroed before each call.
+    ///
+    /// Returning [`ExtensionWriterResult::Overflow`]
+    /// or [`ExtensionWriterResult::Write`] with a length larger than the buffer
+    /// fails the handshake.
     ///
     /// The value of `ch_outer` is only relevant when ECH is enabled;
     /// it will be `false` when ECH is disabled or for the inner `ClientHello`.
@@ -131,13 +139,17 @@ impl ExtensionTracker {
             |msg| (msg, false),
         );
         let d = unsafe { std::slice::from_raw_parts_mut(data, max_len as usize) };
-        d.fill(0); // So a length beyond what the handler wrote can't send stale NSS buffer contents.
-        // provided by NSS for writing the output length.
+        d.fill(0); // So we never send stale memory.
         unsafe {
             Self::wrap_handler_call(arg, |handler| match handler.write(msg, ch_outer, d) {
+                // NSS fails the handshake when `*len > max_len`.
+                // We used the same semantic with `Write`, so retain that.
                 ExtensionWriterResult::Write(sz) => {
-                    // NSS fails the handshake when this exceeds `max_len`.
                     *len = c_uint::try_from(sz).unwrap_or(c_uint::MAX);
+                    1
+                }
+                ExtensionWriterResult::Overflow => {
+                    *len = max_len + 1;
                     1
                 }
                 ExtensionWriterResult::Skip => 0,
