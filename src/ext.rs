@@ -145,11 +145,15 @@ impl ExtensionTracker {
                 // NSS fails the handshake when `*len > max_len`.
                 // We used the same semantic with `Write`, so retain that.
                 ExtensionWriterResult::Write(sz) => {
-                    *len = c_uint::try_from(sz).unwrap_or(c_uint::MAX);
+                    *len = if sz <= d.len() {
+                        c_uint::try_from(sz).unwrap_or(c_uint::MAX)
+                    } else {
+                        c_uint::MAX
+                    };
                     1
                 }
                 ExtensionWriterResult::Overflow => {
-                    *len = max_len + 1;
+                    *len = c_uint::MAX;
                     1
                 }
                 ExtensionWriterResult::Skip => 0,
