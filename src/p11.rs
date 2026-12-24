@@ -109,6 +109,9 @@ impl PublicKey {
     }
 }
 
+// SAFETY: NSS provides thread safety for `SECKEYPublicKey`.
+unsafe impl Sync for PublicKey {}
+
 impl Debug for PublicKey {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         if let Ok(b) = self.key_data() {
@@ -155,6 +158,8 @@ impl PrivateKey {
     }
 }
 unsafe impl Send for PrivateKey {}
+// SAFETY: NSS provides thread safety for `SECKEYPrivateKey`.
+unsafe impl Sync for PrivateKey {}
 
 impl Debug for PrivateKey {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
