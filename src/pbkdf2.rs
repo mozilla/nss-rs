@@ -67,7 +67,7 @@ pub fn pbkdf2(
         SECOID_DestroyAlgorithmID(algid, PRBool::from(true));
     }
 
-    let key = SymKey::from_ptr(key_ptr)?;
+    let key = unsafe { SymKey::from_ptr(key_ptr) }?;
     let data = key.key_data()?;
     Ok(Vec::from(data))
 }

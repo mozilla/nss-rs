@@ -25,14 +25,14 @@ use crate::{
 };
 
 fn make_aes_ctx(key: &SymKey) -> Res<Context> {
-    Context::from_ptr(unsafe {
-        PK11_CreateContextBySymKey(
+    unsafe {
+        Context::from_ptr(PK11_CreateContextBySymKey(
             CKM_AES_ECB,
             CKA_ENCRYPT,
             **key,
             SECItemBorrowed::make_empty().as_ptr(),
-        )
-    })
+        ))
+    }
     .map_err(|_| Error::CipherInit)
 }
 
@@ -80,7 +80,7 @@ impl Key {
                 &raw mut secret,
             )
         }?;
-        let key = SymKey::from_ptr(secret)?;
+        let key = unsafe { SymKey::from_ptr(secret) }?;
         let kind = make_kind(key)?;
 
         debug_assert_eq!(

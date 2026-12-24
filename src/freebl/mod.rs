@@ -268,16 +268,16 @@ pub(crate) fn aes_context(key: &[u8], mode: c_int, encrypt: bool) -> Res<AesCtx>
         "AES key must be 16 or 32 bytes, got {}",
         key.len()
     );
-    AesCtx::from_ptr(unsafe {
-        AES_CreateContext(
+    unsafe {
+        AesCtx::from_ptr(AES_CreateContext(
             key.as_ptr(),
             std::ptr::null(),
             mode,
             c_int::from(encrypt),
             c_uint::try_from(key.len())?,
             AES_BLOCK_SIZE,
-        )
-    })
+        ))
+    }
 }
 
 #[expect(

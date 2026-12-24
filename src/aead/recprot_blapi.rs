@@ -190,9 +190,13 @@ impl RecordProtection {
             AeadAlgorithms::ChaCha20Poly1305 => {
                 let key =
                     Zeroizing::new(expand_label_buf::<32>(version, cipher, secret, &key_label)?);
-                let ctx = ChaCha20Ctx::from_ptr(unsafe {
-                    freebl::ChaCha20Poly1305_CreateContext(key.as_ptr(), 32, TAG_LEN_C)
-                })?;
+                let ctx = unsafe {
+                    ChaCha20Ctx::from_ptr(freebl::ChaCha20Poly1305_CreateContext(
+                        key.as_ptr(),
+                        32,
+                        TAG_LEN_C,
+                    ))
+                }?;
                 RecordCipher::ChaCha(ctx, freebl::chacha20_poly1305_op(mode))
             }
         };

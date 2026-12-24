@@ -119,7 +119,7 @@ fn expand_label(
             &raw mut ptr,
         )
     }?;
-    SymKey::from_ptr(ptr)
+    unsafe { SymKey::from_ptr(ptr) }
 }
 
 #[cfg(not(feature = "disable-encryption"))]
@@ -272,7 +272,7 @@ impl Aead {
                 null_mut(),
             )
         };
-        SymKey::from_ptr(ptr)
+        unsafe { SymKey::from_ptr(ptr) }
     }
 
     pub fn new(
@@ -293,7 +293,7 @@ impl Aead {
         };
         Ok(Self {
             mode,
-            ctx: Context::from_ptr(ptr)?,
+            ctx: unsafe { Context::from_ptr(ptr) }?,
             nonce_base,
         })
     }

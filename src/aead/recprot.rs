@@ -42,7 +42,7 @@ fn make_ctx(
             SECItemBorrowed::wrap(nonce_base.as_slice()).as_ptr(),
         )
     };
-    Context::from_ptr(ptr)
+    unsafe { Context::from_ptr(ptr) }
 }
 
 /// Calls `PK11_AEADOp` with the fixed parameters for this module (`CKG_NO_GENERATE`, no
