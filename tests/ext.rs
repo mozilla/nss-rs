@@ -459,3 +459,148 @@ fn extension_overflow_ech_outer() {
 fn extension_overflow_ech_inner() {
     assert_ech_overflow_rejected(false);
 }
+
+/// Panics when writing or handling the identified message.
+#[derive(Default)]
+struct PanicExtensionHandler {
+    write: Option<HandshakeMessage>,
+    handle: Option<HandshakeMessage>,
+}
+
+impl ExtensionHandler for PanicExtensionHandler {
+    fn write(
+        &mut self,
+        msg: HandshakeMessage,
+        ch_outer: bool,
+        _d: &mut [u8],
+    ) -> ExtensionWriterResult {
+        // With ECH, only panic for the inner `ClientHello`.
+        assert!(ch_outer || self.write != Some(msg), "write panic");
+        ExtensionWriterResult::Write(0)
+    }
+
+    fn handle(&mut self, msg: HandshakeMessage, _d: &[u8]) -> ExtensionHandlerResult {
+        assert!(self.handle != Some(msg), "handle panic");
+        ExtensionHandlerResult::Ok
+    }
+}
+
+fn connect_with_handlers(
+    client_handler: PanicExtensionHandler,
+    server_handler: PanicExtensionHandler,
+) {
+    fixture_init();
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(client_handler)))
+        .expect("client handler installed");
+    server
+        .extension_handler(0xffff, Rc::new(RefCell::new(server_handler)))
+        .expect("server handler installed");
+    connect(&mut client, &mut server);
+}
+
+#[test]
+#[should_panic(expected = "write panic")]
+fn extension_write_panic_client() {
+    connect_with_handlers(
+        PanicExtensionHandler {
+            write: Some(TLS_HS_CLIENT_HELLO),
+            ..Default::default()
+        },
+        PanicExtensionHandler::default(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "write panic")]
+fn extension_write_panic_server() {
+    connect_with_handlers(
+        PanicExtensionHandler::default(),
+        PanicExtensionHandler {
+            write: Some(TLS_HS_ENCRYPTED_EXTENSIONS),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+#[should_panic(expected = "handle panic")]
+fn extension_handle_panic_client() {
+    connect_with_handlers(
+        PanicExtensionHandler {
+            handle: Some(TLS_HS_ENCRYPTED_EXTENSIONS),
+            ..Default::default()
+        },
+        PanicExtensionHandler::default(),
+    );
+}
+
+#[test]
+#[should_panic(expected = "handle panic")]
+fn extension_handle_panic_server() {
+    connect_with_handlers(
+        PanicExtensionHandler::default(),
+        PanicExtensionHandler {
+            handle: Some(TLS_HS_CLIENT_HELLO),
+            ..Default::default()
+        },
+    );
+}
+
+#[test]
+#[should_panic(expected = "write panic")]
+fn extension_write_panic_ech_inner() {
+    fixture_init();
+    let (sk, pk) = generate_ech_keys().expect("ECH keygen works");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    server
+        .enable_ech(ECH_CONFIG_ID, ECH_PUBLIC_NAME, &sk, &pk)
+        .expect("ECH server setup works");
+    let mut client = Client::new("server.example", true).expect("should create client");
+    client
+        .enable_ech(server.ech_config())
+        .expect("ECH client setup works");
+    let handler = PanicExtensionHandler {
+        write: Some(TLS_HS_CLIENT_HELLO),
+        ..Default::default()
+    };
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(handler)))
+        .expect("client handler installed");
+    drop(client.handshake_raw(now(), None));
+}
+
+/// The server has an alert to send when the panic resumes.
+/// That output can't remain when the server is dropped.
+#[test]
+#[should_panic(expected = "handle panic")]
+fn extension_handle_panic_stream() {
+    fixture_init();
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    client
+        .extension_handler(0xffff, Rc::new(RefCell::new(NoopExtensionHandler)))
+        .expect("client handler installed");
+    let handler = PanicExtensionHandler {
+        handle: Some(TLS_HS_CLIENT_HELLO),
+        ..Default::default()
+    };
+    server
+        .extension_handler(0xffff, Rc::new(RefCell::new(handler)))
+        .expect("server handler installed");
+    let client_hello = client.handshake(now(), &[]).expect("send ClientHello");
+    drop(server.handshake(now(), &client_hello));
+}
+
+/// A panic that is caught doesn't affect other connections.
+#[test]
+fn extension_panic_not_retained() {
+    let res = std::panic::catch_unwind(extension_write_panic_client);
+    assert!(res.is_err());
+    connect_with_handlers(
+        PanicExtensionHandler::default(),
+        PanicExtensionHandler::default(),
+    );
+}

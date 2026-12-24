@@ -20,9 +20,10 @@ use std::{
 use crate::{
     SECStatus,
     agentio::as_c_void,
+    callback::guard,
     constants::{
-        Extension, HandshakeMessage, TLS_ALERT_UNSUPPORTED_EXTENSION, TLS_HS_CLIENT_HELLO,
-        TLS_HS_ENCRYPTED_EXTENSIONS,
+        Extension, HandshakeMessage, TLS_ALERT_INTERNAL_ERROR, TLS_ALERT_UNSUPPORTED_EXTENSION,
+        TLS_HS_CLIENT_HELLO, TLS_HS_ENCRYPTED_EXTENSIONS,
     },
     err::Res,
     nss_prelude::PRBool,
@@ -112,12 +113,15 @@ pub struct ExtensionTracker {
 impl ExtensionTracker {
     // Technically the as_mut() call here is the only unsafe bit,
     // but don't call this function lightly.
-    unsafe fn wrap_handler_call<F, T>(arg: *mut c_void, f: F) -> T
+    // This returns `None` if the handler panics; see `guard`.
+    unsafe fn wrap_handler_call<F, T>(arg: *mut c_void, f: F) -> Option<T>
     where
         F: FnOnce(&mut dyn ExtensionHandler) -> T,
     {
-        let rc = unsafe { arg.cast::<BoxedExtensionHandler>().as_mut().unwrap() };
-        f(&mut *rc.borrow_mut())
+        guard(|| {
+            let rc = unsafe { arg.cast::<BoxedExtensionHandler>().as_mut().unwrap() };
+            f(&mut *rc.borrow_mut())
+        })
     }
 
     unsafe extern "C" fn extension_writer(
@@ -140,25 +144,23 @@ impl ExtensionTracker {
         );
         let d = unsafe { std::slice::from_raw_parts_mut(data, max_len as usize) };
         d.fill(0); // So we never send stale memory.
+        let written = match unsafe {
+            Self::wrap_handler_call(arg, |handler| handler.write(msg, ch_outer, d))
+        } {
+            Some(ExtensionWriterResult::Skip) => return 0,
+            Some(ExtensionWriterResult::Write(sz)) if sz <= d.len() => {
+                c_uint::try_from(sz).unwrap_or(c_uint::MAX)
+            }
+            // NSS fails the handshake if the length is too large.
+            Some(ExtensionWriterResult::Write(_) | ExtensionWriterResult::Overflow) | None => {
+                c_uint::MAX
+            }
+        };
+        // provided by NSS for writing the output length.
         unsafe {
-            Self::wrap_handler_call(arg, |handler| match handler.write(msg, ch_outer, d) {
-                // NSS fails the handshake when `*len > max_len`.
-                // We used the same semantic with `Write`, so retain that.
-                ExtensionWriterResult::Write(sz) => {
-                    *len = if sz <= d.len() {
-                        c_uint::try_from(sz).unwrap_or(c_uint::MAX)
-                    } else {
-                        c_uint::MAX
-                    };
-                    1
-                }
-                ExtensionWriterResult::Overflow => {
-                    *len = c_uint::MAX;
-                    1
-                }
-                ExtensionWriterResult::Skip => 0,
-            })
+            *len = written;
         }
+        1
     }
 
     unsafe extern "C" fn extension_handler(
@@ -170,25 +172,23 @@ impl ExtensionTracker {
         arg: *mut c_void,
     ) -> SECStatus {
         let d = unsafe { null_safe_slice(data, len) };
+        #[allow(
+            clippy::allow_attributes,
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "Cast is safe here because the message type is always part of the enum."
+        )]
+        let msg = message as HandshakeMessage;
+        let a = match unsafe { Self::wrap_handler_call(arg, |handler| handler.handle(msg, d)) } {
+            Some(ExtensionHandlerResult::Ok) => return SECSuccess,
+            Some(ExtensionHandlerResult::Alert(a)) => a,
+            None => TLS_ALERT_INTERNAL_ERROR,
+        };
         // provided by NSS for writing the alert description.
         unsafe {
-            Self::wrap_handler_call(arg, |handler| {
-                // Cast is safe here because the message type is always part of the enum
-                #[allow(
-                    clippy::allow_attributes,
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "Cast is safe here because the message type is always part of the enum."
-                )]
-                match handler.handle(message as HandshakeMessage, d) {
-                    ExtensionHandlerResult::Ok => SECSuccess,
-                    ExtensionHandlerResult::Alert(a) => {
-                        *alert = a;
-                        SECFailure
-                    }
-                }
-            })
+            *alert = a;
         }
+        SECFailure
     }
 
     /// Use the provided handler to manage an extension.  This is quite unsafe.

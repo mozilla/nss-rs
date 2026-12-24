@@ -1278,3 +1278,96 @@ fn export_keying_material_same_for_both_sides() {
         "Both sides should export identical material"
     );
 }
+
+/// Attempt 0-RTT with the given checker on the server.
+fn zero_rtt_with_checker(checker: Box<dyn ZeroRttChecker>) {
+    let (anti_replay, token) = resumption_setup(Resumption::WithZeroRtt(u16::MAX));
+
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    client
+        .enable_resumption(token)
+        .expect("should accept token");
+    client.enable_0rtt().expect("should enable 0-RTT");
+    server
+        .enable_0rtt(anti_replay.as_ref().unwrap(), 0xffff_ffff, checker)
+        .expect("should enable 0-RTT");
+
+    connect(&mut client, &mut server);
+}
+
+#[test]
+#[should_panic(expected = "check panic")]
+fn zero_rtt_checker_panic() {
+    #[derive(Debug)]
+    struct PanicChecker;
+    impl ZeroRttChecker for PanicChecker {
+        fn check(&self, _token: &[u8]) -> ZeroRttCheckResult {
+            panic!("check panic");
+        }
+    }
+
+    zero_rtt_with_checker(Box::new(PanicChecker));
+}
+
+/// NSS only has a limited amount of space for a token in `HelloRetryRequest`.
+#[test]
+#[should_panic(expected = "tok.len() <=")]
+fn zero_rtt_checker_token_too_long() {
+    #[derive(Debug)]
+    struct LongTokenChecker;
+    impl ZeroRttChecker for LongTokenChecker {
+        fn check(&self, _token: &[u8]) -> ZeroRttCheckResult {
+            ZeroRttCheckResult::HelloRetryRequest(vec![0; 1024])
+        }
+    }
+
+    zero_rtt_with_checker(Box::new(LongTokenChecker));
+}
+
+fn connect_with_compression<T: CertificateCompressor>() {
+    fixture_init();
+    let mut client = Client::new("server.example", true).expect("should create client");
+    let mut server = Server::new(&["key"]).expect("should create server");
+    client.set_certificate_compression::<T>().unwrap();
+    server.set_certificate_compression::<T>().unwrap();
+    connect(&mut client, &mut server);
+}
+
+#[test]
+#[should_panic(expected = "decode panic")]
+fn certificate_decoder_panic() {
+    struct PanicDecoder;
+    impl CertificateCompressor for PanicDecoder {
+        const ID: u16 = 0x4;
+        const NAME: &CStr = c"panic-decode";
+        const ENABLE_ENCODING: bool = true;
+
+        fn decode(_input: &[u8], _output: &mut [u8]) -> Res<()> {
+            panic!("decode panic");
+        }
+    }
+
+    connect_with_compression::<PanicDecoder>();
+}
+
+#[test]
+#[should_panic(expected = "encode panic")]
+fn certificate_encoder_panic() {
+    struct PanicEncoder;
+    impl CertificateCompressor for PanicEncoder {
+        const ID: u16 = 0x4;
+        const NAME: &CStr = c"panic-encode";
+        const ENABLE_ENCODING: bool = true;
+
+        fn encode(_input: &[u8], _output: &mut [u8]) -> Res<usize> {
+            panic!("encode panic");
+        }
+
+        fn decode(_input: &[u8], _output: &mut [u8]) -> Res<()> {
+            Ok(())
+        }
+    }
+
+    connect_with_compression::<PanicEncoder>();
+}
