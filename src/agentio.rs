@@ -23,6 +23,7 @@ use log::trace;
 
 use crate::{
     SECStatus,
+    callback::resume_panic,
     constants::{ContentType, Epoch},
     err::{Error, PR_SetError, Res, nspr},
     null_safe_slice,
@@ -63,7 +64,7 @@ impl Record {
 
     // Shoves this record into the socket, returns true if blocked.
     pub(crate) fn write(self, fd: *mut prio::PRFileDesc) -> Res<()> {
-        unsafe {
+        let res = unsafe {
             ssl::SSL_RecordLayerData(
                 fd,
                 self.epoch,
@@ -71,7 +72,9 @@ impl Record {
                 self.data.as_ptr(),
                 c_uint::try_from(self.data.len())?,
             )
-        }
+        };
+        resume_panic();
+        res
     }
 }
 

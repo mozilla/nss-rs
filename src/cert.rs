@@ -15,6 +15,7 @@ use log::error;
 pub use crate::item::{ScopedSECItemArray, ScopedSECItemArrayIterator};
 use crate::{
     Res, SECStatus,
+    callback::guard,
     item::{SECItem, SECItemArray},
     null_safe_slice, p11,
     prio::PRFileDesc,
@@ -179,9 +180,9 @@ impl<T: CertificateCompressor> UnsafeCertCompression for T {
         let input_slice = unsafe { null_safe_slice(input.as_ref().data, input.as_ref().len) };
         let output_slice = unsafe { slice::from_raw_parts_mut(output, output_len) };
 
-        if T::decode(input_slice, output_slice).is_err() {
+        let Some(Ok(())) = guard(|| T::decode(input_slice, output_slice)) else {
             return ssl::SECFailure;
-        }
+        };
 
         unsafe {
             *used_len = output_len;
@@ -228,7 +229,7 @@ impl<T: CertificateCompressor> UnsafeCertCompression for T {
         // bytes of it whether or not the encoder wrote them.
         output_slice.fill(0);
 
-        let Ok(encoded_len) = T::encode(input_slice, output_slice) else {
+        let Some(Ok(encoded_len)) = guard(|| T::encode(input_slice, output_slice)) else {
             return ssl::SECFailure;
         };
 

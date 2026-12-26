@@ -17,6 +17,7 @@ pub mod aescbc;
 pub mod agent;
 mod agentio;
 mod auth;
+mod callback;
 pub mod cert;
 pub mod constants;
 mod ech;

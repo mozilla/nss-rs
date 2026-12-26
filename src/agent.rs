@@ -32,6 +32,7 @@ use crate::{
     agentio::{AgentIo, METHODS},
     assert_initialized,
     auth::AuthenticationStatus,
+    callback::{guard, resume_panic},
     cert::{CertificateCompressor, CertificateInfo, UnsafeCertCompression},
     constants::{
         Alert, Cipher, Epoch, Extension, Group, SignatureScheme, TLS_VERSION_1_3, Version,
@@ -826,7 +827,9 @@ impl SecretAgent {
         };
         // Take before updating state so that we leave the output buffer empty
         // even if there is an error.
+        // The same goes for a panic, as `close()` requires an empty output buffer.
         let output = self.io.take_output();
+        resume_panic();
         self.update_state(secstatus_to_res(rv))?;
         Ok(output)
     }
@@ -856,6 +859,7 @@ impl SecretAgent {
         if let HandshakeState::Authenticated(err) = self.state {
             let result =
                 secstatus_to_res(unsafe { ssl::SSL_AuthCertificateComplete(self.fd, err) });
+            resume_panic();
             debug!("[{self}] SSL_AuthCertificateComplete: {result:?}");
             // This should return SECSuccess, so don't use update_state().
             self.capture_error(result)?;
@@ -868,6 +872,7 @@ impl SecretAgent {
 
         // Drive the handshake once more.
         let rv = secstatus_to_res(unsafe { ssl::SSL_ForceHandshake(self.fd) });
+        resume_panic();
         self.update_state(rv)?;
 
         Ok(*Pin::into_inner(records))
@@ -1401,19 +1406,31 @@ impl Server {
             return ssl::SSLHelloRetryRequestAction::ssl_hello_retry_accept;
         }
 
-        let check_state = unsafe { arg.cast::<ZeroRttCheckState>().as_mut().unwrap() };
-        let token =
-            unsafe { null_safe_slice(client_token, usize::try_from(client_token_len).unwrap()) };
-        match check_state.checker.check(token) {
-            ZeroRttCheckResult::Accept => ssl::SSLHelloRetryRequestAction::ssl_hello_retry_accept,
-            ZeroRttCheckResult::Fail => ssl::SSLHelloRetryRequestAction::ssl_hello_retry_fail,
-            ZeroRttCheckResult::Reject => {
-                ssl::SSLHelloRetryRequestAction::ssl_hello_retry_reject_0rtt
-            }
-            ZeroRttCheckResult::HelloRetryRequest(tok) => {
+        let result = guard(|| {
+            let check_state = unsafe { arg.cast::<ZeroRttCheckState>().as_mut().unwrap() };
+            let token = unsafe {
+                null_safe_slice(client_token, usize::try_from(client_token_len).unwrap())
+            };
+            let result = check_state.checker.check(token);
+            if let ZeroRttCheckResult::HelloRetryRequest(tok) = &result {
                 // Don't bother propagating errors from this, because it should be caught in
                 // testing.
                 assert!(tok.len() <= usize::try_from(retry_token_max).unwrap());
+            }
+            result
+        });
+        match result {
+            Some(ZeroRttCheckResult::Accept) => {
+                ssl::SSLHelloRetryRequestAction::ssl_hello_retry_accept
+            }
+            Some(ZeroRttCheckResult::Fail) | None => {
+                ssl::SSLHelloRetryRequestAction::ssl_hello_retry_fail
+            }
+            Some(ZeroRttCheckResult::Reject) => {
+                ssl::SSLHelloRetryRequestAction::ssl_hello_retry_reject_0rtt
+            }
+            Some(ZeroRttCheckResult::HelloRetryRequest(tok)) => {
+                // `retry_token` has space for `tok`, which was checked above,
                 // and `retry_token_len` is a valid pointer provided by NSS.
                 unsafe {
                     let slc = slice::from_raw_parts_mut(retry_token, tok.len());
