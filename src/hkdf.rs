@@ -89,9 +89,12 @@ impl KeyMechanism {
         }
     }
 
-    const fn len(self) -> usize {
+    /// The length of the derived key, or `None` to use the hash length.
+    const fn len(self) -> Option<usize> {
         match self {
-            Self::Hkdf => 0, // Let the underlying module decide.
+            // NSS needs an explicit length for a `CKK_HKDF` key, so use
+            // the hash length, which suits an HKDF pseudorandom key.
+            Self::Hkdf => None,
         }
     }
 }
@@ -288,7 +291,8 @@ impl Hkdf {
     }
 
     pub fn expand_key(&self, prk: &SymKey, info: &[u8], key_mech: KeyMechanism) -> Res<SymKey> {
-        self.expand_key_with_mech(prk, info, key_mech.mech(), CKA_DERIVE, key_mech.len())
+        let len = key_mech.len().unwrap_or_else(|| self.kdf.hash_len());
+        self.expand_key_with_mech(prk, info, key_mech.mech(), CKA_DERIVE, len)
     }
 
     /// HKDF-Expand directly into a key for the given PKCS#11 mechanism and operation,
